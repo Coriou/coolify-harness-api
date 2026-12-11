@@ -139,6 +139,27 @@ function normalize(argv) {
     }
     return { words, flags };
 }
+const STORAGE_SELECT = ['storage-update', 'storage-delete', 'storage-backup-set', 'storage-backup-delete', 'storage-backup-run'];
+const BACKUP_SET = ['storage-backup-set'];
+/** Each storage flag and the commands that read it. */
+const STORAGE_FLAGS = [
+    ['--mount', 'mount', ['storage-add', ...STORAGE_SELECT]],
+    ['--storage', 'storage', STORAGE_SELECT],
+    ['--name', 'name', ['storage-add', 'storage-update']],
+    ['--host-path', 'hostPath', ['storage-add']],
+    ['--new-mount', 'newMount', ['storage-update']],
+    ['--preview-suffix', 'previewSuffix', ['storage-update']],
+    ['--frequency', 'frequency', BACKUP_SET],
+    ['--s3', 's3', BACKUP_SET],
+    ['--keep', 'keep', BACKUP_SET],
+    ['--keep-days', 'keepDays', BACKUP_SET],
+    ['--keep-s3', 'keepS3', BACKUP_SET],
+    ['--keep-days-s3', 'keepDaysS3', BACKUP_SET],
+    ['--backup-timeout', 'backupTimeout', BACKUP_SET],
+    ['--no-local', 'noLocal', BACKUP_SET],
+    ['--stop-during-backup', 'stopDuringBackup', BACKUP_SET],
+    ['--disabled', 'disabled', BACKUP_SET],
+];
 function resolveCommand(words) {
     if (words[0] === 'help')
         return { command: 'help', positionals: [] };
@@ -455,6 +476,13 @@ export function parseArgs(argv) {
         .filter(([, on]) => on === true).map(([f]) => f);
     if (envFlags.length > 0 && !['env-diff', 'env-apply', 'flag-set', 'help'].includes(command)) {
         throw usage(`${envFlags.join(', ')} only appl${envFlags.length > 1 ? 'y' : 'ies'} to env diff, env apply and flag set`);
+    }
+    // The same for the storage flags: `storage add --preview-suffix false` or `deploy --keep 3`
+    // would otherwise be accepted and do nothing.
+    const misplaced = STORAGE_FLAGS.filter(([, field, commands]) => out[field] !== undefined && command !== 'help' && !commands.includes(command));
+    if (misplaced.length > 0) {
+        const [flag, , commands] = misplaced[0];
+        throw usage(`${flag} only applies to ${commands.map((c) => c.replaceAll('-', ' ')).join(', ')}`);
     }
     return out;
 }

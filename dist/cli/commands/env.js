@@ -84,6 +84,10 @@ export function requestedFlags(args, target) {
 const FLAG_LABEL = {
     is_runtime: 'runtime', is_buildtime: 'build-time', is_shown_once: 'locked', is_literal: 'literal', is_multiline: 'multiline',
 };
+/** Keys the plan would lock for the first time: a lock cannot be lifted (Coolify ≥ 4.7). */
+function newlyLocked(plan) {
+    return (plan.flagChanges ?? []).filter((f) => f.changes.is_shown_once?.to === true).map((f) => f.key);
+}
 function printPlanText(plan) {
     print(`scope: ${plan.scope ?? 'production'}`);
     print(`creates: ${plan.creates.map((c) => c.key).join(', ') || '(none)'}`);
@@ -92,6 +96,10 @@ function printPlanText(plan) {
     for (const f of plan.flagChanges ?? []) {
         const parts = Object.entries(f.changes).map(([flag, c]) => `${FLAG_LABEL[flag] ?? flag} ${c.from === null ? '' : `${c.from ? 'on' : 'off'}→`}${c.to ? 'on' : 'off'}`);
         print(`flags: ${f.key}: ${parts.join(', ')}`);
+    }
+    const locking = newlyLocked(plan);
+    if (locking.length > 0) {
+        print(`PERMANENT: --lock makes ${locking.join(', ')} unreadable for good (Coolify keeps a lock and never returns the value again); --apply needs --force`);
     }
     if (plan.duplicateKeyDrift.length > 0) {
         print(`DUPLICATE-KEY DRIFT: ${plan.duplicateKeyDrift.map((d) => d.key).join(', ')}`);
@@ -153,10 +161,14 @@ export async function runEnvApply(args, deps) {
             printJson({ ...base, dryRun: !args.apply, applied: [], confirmed: null });
         failOnDrift(args, plan);
     }
+    const locking = newlyLocked(plan);
     if (!args.apply) {
         if (!args.json)
-            print('Dry-run. Re-run with --apply to write.');
+            print(`Dry-run. Re-run with --apply${locking.length > 0 ? ' --force' : ''} to write.`);
         return { code: EXIT.ok, doc: { ...base, dryRun: true, applied: [], confirmed: null } };
+    }
+    if (locking.length > 0 && !args.force) {
+        throw new UsageError(`--lock would lock ${locking.join(', ')} for good: Coolify never returns a locked value and keeps the lock whatever is sent later. Add --force to confirm. Nothing was sent.`);
     }
     let result;
     try {

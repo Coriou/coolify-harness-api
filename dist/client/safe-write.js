@@ -73,7 +73,9 @@ function flagsDiffer(row, wanted) {
  * the request left out (a value-only update silently turned a multiline or literal variable into
  * a plain one, and unlocked a locked one). Coolify 4.7 keeps omitted flags, where sending them is
  * a no-op; a flag that is off needs nothing on either version. Flags passed in `desired.flags`
- * always win.
+ * win, except that a lock is never lifted: Coolify 4.7 keeps it whatever is sent, while 4.5 would
+ * unlock on `is_shown_once: false`. The harness treats a lock as permanent on every version, so
+ * the plan and the write agree.
  */
 function withFlags(key, value, desired, existing) {
     const kept = {
@@ -81,7 +83,7 @@ function withFlags(key, value, desired, existing) {
         ...(existing?.is_multiline ? { is_multiline: true } : {}),
         ...(existing?.is_shown_once ? { is_shown_once: true } : {}),
     };
-    const item = { key, value, ...kept, ...desired.flags?.[key] };
+    const item = { key, value, ...kept, ...desired.flags?.[key], ...(existing?.is_shown_once ? { is_shown_once: true } : {}) };
     // Production items omit is_preview (Coolify defaults it to false); preview items must carry it.
     if (desired.scope === 'preview')
         return { ...item, is_preview: true };
@@ -255,13 +257,15 @@ export async function applyEnvWrite(plan, deps) {
         // confirmed: such keys are listed in `valueUnverified`. Any other unreadable value is not a
         // confirmation.
         const inScope = groupByKey(after.filter((e) => scopeOf(e) === scope));
-        confirmed = items.every((i) => {
+        // Every key is checked (no early exit), so valueUnverified is complete even when one fails.
+        const verdicts = items.map((i) => {
             const rows = inScope.get(i.key) ?? [];
             const ok = rows.length > 0 && rows.every((r) => (r.value_hidden === true ? isLockedRow(r) : sameValue(r.value, i.value)) && flagsHeld(r, i));
             if (ok && rows.some(isLockedRow))
                 valueUnverified.push(i.key);
             return ok;
         });
+        confirmed = verdicts.every(Boolean);
     }
     catch (err) {
         confirmError = err instanceof Error ? err.message : String(err);

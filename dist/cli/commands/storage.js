@@ -16,10 +16,21 @@ const shown = (v) => (/^[A-Za-z0-9/._-]{1,200}$/.test(v) ? v : `<${v.length}-cha
 export function resourceDir(target) {
     return `/data/coolify/${{ application: 'applications', service: 'services', database: 'databases' }[target.kind]}/${target.uuid}`;
 }
-/** A relative host path is resolved inside the resource's directory; an absolute one may be anywhere. */
+/**
+ * True only when a host path is certainly outside the resource's directory. Coolify normalises the
+ * path before it decides (and deletes what is inside on `storage delete`), so this does the same:
+ * `//` and `.` segments are collapsed, a relative path is inside, and a path with `..` (which
+ * Coolify may resolve anywhere) is never called outside.
+ */
 function outsideResourceDir(target, hostPath) {
+    if (!hostPath.startsWith('/'))
+        return false;
+    const segments = hostPath.split('/').filter((x) => x !== '' && x !== '.');
+    if (segments.includes('..'))
+        return false;
+    const path = `/${segments.join('/')}`;
     const dir = resourceDir(target);
-    return hostPath.startsWith('/') && hostPath !== dir && !hostPath.startsWith(`${dir}/`);
+    return path !== dir && !path.startsWith(`${dir}/`);
 }
 function context(args, deps) {
     const target = deps.resolveTargetFor(args);
@@ -74,17 +85,18 @@ async function selectRow(args, ctx, rows, what) {
     return at[0];
 }
 /**
- * Coolify refuses to change the name or path of, or to delete, a storage that a compose file
- * declares: every storage of a service, and those of a docker-compose application. Said before
- * anything is sent. Only `--preview-suffix` can change on them.
+ * Coolify treats every Docker volume of a service or of a docker-compose application as declared
+ * by the compose file (`shouldBeReadOnlyInUI`): it refuses to rename, move or delete one (422).
+ * Said before anything is sent; only `--preview-suffix` can change on them. Directory and file
+ * mounts stay editable (unless the compose file mounts them `:ro`, which Coolify reports itself).
  */
 async function composeManaged(ctx) {
     if (ctx.target.kind === 'service')
-        return 'its storages come from the service\'s compose file: change them with `compose set`';
+        return 'a service\'s volumes come from its compose file: change them with `compose set`';
     if (ctx.target.kind === 'application') {
         const app = await withScope('read', () => ctx.client.get());
         if (app.build_pack === 'dockercompose')
-            return 'a docker-compose application mounts what its compose file declares: change the compose file in its repository';
+            return 'a docker-compose application\'s volumes come from its compose file: change the compose file in its repository';
     }
     return undefined;
 }
@@ -170,7 +182,7 @@ export async function storageAdd(args, deps) {
         : r.kind === 'volume' && (args.name === undefined || r.name === volumeName)));
     if (same) {
         if (args.json)
-            printJson({ dryRun: !args.apply, action: 'none', storage: wanted, existing: same });
+            printJson({ dryRun: !args.apply, action: 'none', storage: same.uuid, planned: wanted, existing: same, note: REDEPLOY_NOTE });
         else
             print(`unchanged: ${same.kind} ${same.mountPath} is already there (${same.uuid}). Nothing to do.`);
         return EXIT.ok;
@@ -189,7 +201,16 @@ export async function storageAdd(args, deps) {
     if (outside) {
         warnings.push(`the host path is outside the resource's own directory (${resourceDir(ctx.target)}): Coolify needs a token with the \`deploy\` ability for it, and never deletes such a directory`);
     }
-    const report = { dryRun: !args.apply, action: 'create', storage: wanted, ...(warnings.length > 0 ? { warnings } : {}), note: REDEPLOY_NOTE };
+    else if (bind) {
+        warnings.push(`the host path is inside the resource's own directory (${resourceDir(ctx.target)}): \`storage delete\` of this mount deletes it on the server with its content`);
+    }
+    // A volume added to a service or a docker-compose app becomes "declared by the compose file" for
+    // Coolify: nothing (API, dashboard, this tool) can rename or delete it afterwards.
+    const managed = bind ? undefined : await composeManaged(ctx);
+    if (managed) {
+        warnings.push(`Coolify treats every volume of this ${ctx.target.kind === 'service' ? 'service' : 'docker-compose application'} as declared by its compose file: once added, it can be neither renamed nor deleted through the API, and only what the compose file declares is sure to be mounted (${managed})`);
+    }
+    const report = { dryRun: !args.apply, action: 'create', storage: null, planned: wanted, ...(warnings.length > 0 ? { warnings } : {}), note: REDEPLOY_NOTE };
     if (!args.json) {
         print(`add ${wanted.kind} ${mountPath}${volumeName ? `  (Docker volume ${volumeName})` : ''}${hostPath ? `  (host ${hostPath})` : ''}${sub ? `  on ${sub}` : ''}`);
         for (const w of warnings)
@@ -199,8 +220,11 @@ export async function storageAdd(args, deps) {
         if (args.json)
             printJson(report);
         else
-            print(`Dry-run. Re-run with --apply to add it. Then: ${REDEPLOY_NOTE}`);
+            print(`Dry-run. Re-run with --apply${managed ? ' --force' : ''} to add it. Then: ${REDEPLOY_NOTE}`);
         return EXIT.ok;
+    }
+    if (managed && !args.force) {
+        throw new UsageError(`storage add: Coolify could never rename or delete this volume once added (${managed}). Add --force if you want it anyway. Nothing was sent.`);
     }
     const req = bind
         ? { type: 'file', is_directory: true, fs_path: hostPath, mount_path: mountPath, ...(sub ? { resource_uuid: sub } : {}) }
@@ -209,12 +233,12 @@ export async function storageAdd(args, deps) {
         : { type: 'persistent', name: volumeName.slice(owner.length + 1), mount_path: mountPath, ...(sub ? { resource_uuid: sub } : {}) };
     const created = await audited(deps, {
         instanceUrl: ctx.target.instanceUrl, kind: ctx.target.kind, uuid: ctx.target.uuid, action: 'storage.create',
-        keysAffected: [mountPath], options: { kind: wanted.kind, ...(sub ? { resource: sub } : {}) },
+        keysAffected: [mountPath], options: { kind: wanted.kind, ...(sub ? { resource: sub } : {}), ...(args.force ? { force: true } : {}) },
     }, () => withScope(outside ? 'write+deploy' : 'write', () => ctx.client.createStorage(req)));
     const uuid = typeof created.uuid === 'string' ? created.uuid : null; // reason: the ack may be the empty fallback
     const c = await confirmWith(args, ctx, (after) => rowsAtMount(after, mountPath, sub).some((r) => r.kind === wanted.kind && (volumeName === undefined || r.name === volumeName)));
     if (args.json)
-        printJson({ ...report, dryRun: false, uuid, ...c });
+        printJson({ ...report, dryRun: false, storage: uuid, uuid, ...c });
     else {
         print(confirmText(c, `Added${uuid ? ` (${uuid})` : ''}`));
         print(`NOTE: ${REDEPLOY_NOTE}`);
@@ -252,7 +276,7 @@ export async function storageUpdate(args, deps) {
     if (args.previewSuffix !== undefined)
         changes.push({ field: 'is_preview_suffix_enabled', from: row.previewSuffix, to: args.previewSuffix });
     const effective = changes.filter((c) => (c.field === 'mount_path' ? normalizeMountPath(String(c.from ?? '')) !== c.to : c.from !== c.to));
-    if (effective.some((c) => c.field !== 'is_preview_suffix_enabled')) {
+    if (row.apiType === 'persistent' && effective.some((c) => c.field !== 'is_preview_suffix_enabled')) {
         const managed = await composeManaged(ctx);
         if (managed)
             throw new CoolifyFeatureNotSupportedError(`storage update: Coolify refuses to rename or move this storage: ${managed}. Only --preview-suffix can change here.`);
@@ -268,9 +292,6 @@ export async function storageUpdate(args, deps) {
     const notes = [];
     if (rename) {
         notes.push(`renaming a volume does not move its data: after the next deploy the container mounts a new, empty Docker volume ${String(rename.to)}; ${String(rename.from)} stays on the server with the old data`);
-        if (!args.force) {
-            throw new UsageError(`storage update: renaming the volume ${String(rename.from)} would mount a new, EMPTY volume at ${row.mountPath} (the data stays in the old one). Pass --force if that is what you want.`);
-        }
     }
     const report = { dryRun: !args.apply, storage: row.uuid, kind: row.kind, changes: effective, ...(notes.length > 0 ? { notes } : {}), note: REDEPLOY_NOTE };
     if (!args.json) {
@@ -283,8 +304,11 @@ export async function storageUpdate(args, deps) {
         if (args.json)
             printJson(report);
         else
-            print(effective.length === 0 ? 'No changes.' : `Dry-run. Re-run with --apply to update. Then: ${REDEPLOY_NOTE}`);
+            print(effective.length === 0 ? 'No changes.' : `Dry-run. Re-run with --apply${rename ? ' --force' : ''} to update. Then: ${REDEPLOY_NOTE}`);
         return EXIT.ok;
+    }
+    if (rename && !args.force) {
+        throw new UsageError(`storage update: renaming the volume ${String(rename.from)} would mount a new, EMPTY volume at ${row.mountPath} (the data stays in the old one). Add --force if that is what you want. Nothing was sent.`);
     }
     const req = { uuid: row.uuid, type: row.apiType };
     for (const c of effective) {
@@ -321,9 +345,9 @@ export async function storageDelete(args, deps) {
     const ctx = context(args, deps);
     const rows = await readRows(ctx.client);
     const row = await selectRow(args, ctx, rows, 'storage delete');
-    const managed = await composeManaged(ctx);
+    const managed = row.apiType === 'persistent' ? await composeManaged(ctx) : undefined;
     if (managed)
-        throw new CoolifyFeatureNotSupportedError(`storage delete: Coolify refuses to delete this storage: ${managed}.`);
+        throw new CoolifyFeatureNotSupportedError(`storage delete: Coolify refuses to delete this volume: ${managed}.`);
     // Coolify deletes a directory or file mount's path on the server when it is inside the
     // resource's directory (never a host file, never a path outside it).
     const destroys = row.apiType === 'file' && row.kind !== 'host-file' && (row.hostPath === null || !outsideResourceDir(ctx.target, row.hostPath));
@@ -332,7 +356,7 @@ export async function storageDelete(args, deps) {
         : destroys
             ? `Coolify DELETES ${row.hostPath ?? 'the mounted path'} on the server, with its content`
             : 'Coolify removes the mount and leaves the host path alone';
-    const report = { dryRun: !args.apply, delete: row, effect, destroysHostData: destroys, note: REDEPLOY_NOTE };
+    const report = { dryRun: !args.apply, storage: row.uuid, delete: row, effect, destroysHostData: destroys, note: REDEPLOY_NOTE };
     if (!args.json) {
         print(`delete: ${line(row)}`);
         print(`NOTE: ${effect}.`);
@@ -408,7 +432,7 @@ export async function storageBackupSet(args, deps) {
         ...(args.backupTimeout !== undefined ? { timeout: args.backupTimeout } : {}),
     };
     const notes = [
-        'this REPLACES any schedule the storage has (Coolify has no API to read it back): every setting not given here takes its default',
+        'this REPLACES any schedule the storage has (Coolify has no API to read it back): every setting not given here takes its default. That includes settings this command does not offer: the size caps (retention_max_storage_*, reset to no limit) and the S3 storages a schedule uploads to (reset to the one --s3, or none). Lower retention prunes older archives on the next run',
         ...(args.stopDuringBackup ? ['--stop-during-backup stops the containers while the backup runs, and needs a token with `deploy`'] : []),
         ...(args.s3 !== undefined ? ['uploading to an S3 storage the schedule did not use before needs a team admin or owner'] : []),
     ];
@@ -438,9 +462,12 @@ export async function storageBackupSet(args, deps) {
     const confirmed = typeof s['uuid'] === 'string'
         ? s['frequency'] === schedule.frequency && s['enabled'] === schedule.enabled && s['save_s3'] === schedule.save_s3
         : null;
+    const created = typeof s['message'] === 'string' ? /created/i.test(s['message']) : null;
     if (args.json)
-        printJson({ ...report, dryRun: false, backup: typeof s['uuid'] === 'string' ? s['uuid'] : null, created: typeof s['message'] === 'string' ? /created/i.test(s['message']) : null, confirmed });
-    else
+        printJson({ ...report, dryRun: false, backup: typeof s['uuid'] === 'string' ? s['uuid'] : null, created, confirmed });
+    else if (created === false)
+        print('This storage already had a schedule: it was replaced by the one above.');
+    if (!args.json)
         print(confirmed === true ? `Backup schedule ${String(s['uuid'])} stored and confirmed by Coolify's answer.` : confirmed === false ? 'Stored, but Coolify\'s answer differs from what was sent — check the dashboard.' : 'Stored; Coolify\'s answer could not be read.');
     return EXIT.ok;
 }
@@ -493,12 +520,12 @@ export async function storageBackupDelete(args, deps) {
 export async function storageBackupRun(args, deps) {
     const ctx = context(args, deps);
     const row = await backupRow(args, ctx, 'storage backup run');
-    const report = { dryRun: !args.apply, storage: row.uuid, kind: row.kind, mountPath: row.mountPath };
+    const report = { dryRun: !args.apply, storage: row.uuid, kind: row.kind, mountPath: row.mountPath, note: 'the backup follows the stored schedule, including "stop during backup" (containers stopped while it runs), which the API cannot read back' };
     if (!args.apply) {
         if (args.json)
             printJson(report);
         else
-            print(`would queue a backup of ${row.kind} ${row.mountPath} (${row.uuid}) now. Re-run with --apply.`);
+            print(`would queue a backup of ${row.kind} ${row.mountPath} (${row.uuid}) now, following the stored schedule's settings: if it has "stop during backup", the containers stop while it runs. Re-run with --apply.`);
         return EXIT.ok;
     }
     let ack;
