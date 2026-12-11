@@ -13,15 +13,19 @@ Verified against **Coolify 4.7.10** (latest stable; live, read-only). Tested ran
 
 ### Upgrading from 0.5.x
 
-Nothing to do: no command, flag, `--json` field, exit code or export was removed or changed
-meaning. `env apply` without the new flags behaves exactly as in 0.5. Two things are new and
-refuse what 0.5 accepted silently:
+Nothing to do for most scripts: no command, flag, `--json` field, exit code or export was removed
+or renamed, and `env apply` without the new flags sends exactly what 0.5 sent. What can differ:
 
-- `--lock`, `--runtime-only`, `--build-only`, `--literal`, `--multiline` are refused (exit 2) on
-  any command other than `env diff`, `env apply` and `flag set` (they did not exist; an old script
-  cannot pass them).
-- `env diff --json` / `env apply --json` plans gain `flagChanges` (and `env apply --json` may carry
-  `valueUnverified`); fields only grow.
+- **The `env apply` confirmation is stricter.** The re-read now also checks the flags the write
+  carried over from the row (literal, multiline, lock), on every row of the key. Where two rows of
+  one key disagree on those flags, `confirmed` can be `false` where 0.5 said `true`; the write
+  itself is unchanged.
+- **Outputs grow.** `env diff --json` / `env apply --json` plans gain `flagChanges`, and
+  `env apply --json` may carry `valueUnverified`. The text output of `env apply` gains a
+  `locked (value not readable …)` line when it wrote a locked key.
+- The new flags are accepted only by the commands that read them (`--lock` and the other row
+  flags by `env diff`, `env apply` and `flag set`; each storage flag by its storage command).
+  Anywhere else they are a usage error (exit 2), as unknown flags were in 0.5.
 
 ### Added
 - **Persistent storage** for applications, services and standalone databases:
@@ -35,16 +39,22 @@ refuse what 0.5 accepted silently:
   - `storage add` is idempotent: the same storage already at the path is a no-op (exit 0,
     `"action": "none"`); a different one is a conflict (exit 2, `STORAGE_CONFLICT`), never a
     second mount (Coolify itself would create one).
-  - Refused before anything is sent, with the reason: moving, renaming or deleting a storage a
-    compose file declares (services, docker-compose applications); renaming a volume without
-    `--force` (the mount would point at a new, empty volume).
+  - Refused before anything is sent, with the reason: moving, renaming or deleting a Docker
+    volume of a service or a docker-compose application (Coolify treats those as declared by the
+    compose file; their directory and file mounts stay editable).
+  - Needs `--force` with `--apply`, and says why in the dry-run: renaming a volume (the mount
+    points at a new, empty volume), deleting a directory mount inside the resource's directory
+    (Coolify deletes it on the server; the path is normalised as Coolify does before deciding),
+    and adding a volume to a service or a docker-compose application (it could never be renamed
+    or deleted through the API afterwards).
   - A file mount's content is never printed, nor the resource Coolify embeds in each file row.
 - **Storage backups** (Coolify 4.5+): `storage backup set` (cron or `daily`/`hourly`/…, retention
   `--keep`/`--keep-days`, S3 with `--s3` / `--keep-s3` / `--keep-days-s3` / `--no-local`,
   `--stop-during-backup`, `--disabled`, `--backup-timeout`), `storage backup delete` and
   `storage backup run`. Checked against the 4.7.10 controllers: they work, but they are
   write-only, so the harness says so instead of hiding it — `set` **replaces** the whole schedule
-  (what it omits returns to Coolify's default) and prints exactly what it sends; `delete` also
+  (what it omits returns to Coolify's default, including the size caps and extra S3 storages it
+  does not offer) and prints exactly what it sends, then says when it replaced an existing one; `delete` also
   deletes every archive, locally and on S3, and needs `--force` with `--apply`; `run` cannot be
   followed. `storage backup get` exits 2 and points at the dashboard: there is no read endpoint.
 - **Env row flags** on `env diff`, `env apply` and `flag set`, for every key of the call:
@@ -52,6 +62,12 @@ refuse what 0.5 accepted silently:
   (`is_shown_once`: never readable again, permanent), `--literal`, `--multiline`. A key whose value
   matches but whose flags differ is an update; the plan lists the changes (`flags: KEY: …`,
   `flagChanges`). The confirmation re-read now checks the flags too.
+  - **Locking a key for the first time needs `--force`** with `--apply`, and the plan prints a
+    `PERMANENT:` line naming the keys. Re-applying to keys that are already locked needs nothing
+    more. The harness never sends an unlock: Coolify 4.7 ignores one, but 4.5 would honour it,
+    and the plan treats a lock as permanent on every version.
+  - The `env.apply` audit record names the row flags written (`flags: is_shown_once=true,…`),
+    never a value.
 - **Locked values are confirmed without their value**: Coolify never returns one, so a locked key
   counts as confirmed when its row exists in the written scope, is locked and holds every flag
   the write set. Such keys are listed in `valueUnverified` (and on a `locked (value not readable
@@ -61,6 +77,9 @@ refuse what 0.5 accepted silently:
   `storageRows()` and the path helpers, `StorageConflictError`, and `EnvFlags` gains optional
   `is_buildtime` / `is_runtime` (`FlagChange`, `FlagName` exported). `EnvWriteResult` gains
   `valueUnverified`, `EnvWritePlan` gains `flagChanges`.
+- `--json` error documents carry `storageUuid` for `STORAGE_CONFLICT` (the storage in the way).
+- Multi-word commands accept `-` and `:` between any of their words (`storage backup-set`,
+  `storage-backup run`, `storage:add`).
 - Storage payload fixtures recorded on 4.7.10 (sanitised), with a planted file-mount secret the
   tests check never reaches the output.
 

@@ -215,7 +215,7 @@ up to 10 s more). Give the shell that runs it a longer timeout than that, or pas
 |---|---|---|
 | 0 | Success (including a clean dry-run) | — |
 | 1 | Coolify answered with an error, could not be reached, or sent an unexpected payload | Read `error.code`: `COOLIFY_REQUEST`, `COOLIFY_NOT_FOUND`, `COOLIFY_NETWORK`, `COOLIFY_CONTRACT`, `DEPLOY_NOT_QUEUED` (Coolify's deployment queue is full: retry later) |
-| 2 | Bad command, flag, config, or something the Coolify API cannot do | Fix the invocation; `help` lists everything |
+| 2 | Bad command, flag, config, or something the Coolify API cannot do; `STORAGE_CONFLICT`: the mount path is taken (`error.storageUuid` names the storage in the way) | Fix the invocation; `help` lists everything. For a conflict: `storage update` or `storage delete` that storage first |
 | 3 | Catalog is stale | `catalog gen`, commit |
 | 4 | Drift: duplicate keys (`--fail-on-drift`) or pending changes (`--fail-on-changes`) | Review the plan |
 | 5 | Token missing, rejected, or lacking an ability | The message names the ability |
@@ -295,7 +295,7 @@ locked) and an updated row keeps the flags it has.
 |---|---|---|
 | `--runtime-only` | `is_runtime: true`, `is_buildtime: false` | Applications only (exit 2 on a service or database: they have no build step and Coolify drops these fields). The value never reaches the build. |
 | `--build-only` | `is_runtime: false`, `is_buildtime: true` | Applications only. Contradicts `--runtime-only` (exit 2). |
-| `--lock` | `is_shown_once: true` | Coolify never returns the value again, to anyone, and **the lock is permanent**: no API unlocks it. A new value can still replace a locked one. |
+| `--lock` | `is_shown_once: true` | Coolify never returns the value again, to anyone, and **the lock is permanent**: no API unlocks it (Coolify ≥ 4.7 keeps it whatever is sent; the harness never sends an unlock). A new value can still replace a locked one. Locking a key for the first time needs `--force` with `--apply`; the plan names those keys on a `PERMANENT:` line. |
 | `--literal` | `is_literal: true` | `$OTHER` inside the value is not expanded. |
 | `--multiline` | `is_multiline: true` | |
 
@@ -309,11 +309,12 @@ locked) and an updated row keeps the flags it has.
 - On an application, creating a production row also makes Coolify create its preview twin, with
   the same value and flags (locked too).
 - These flags are refused (exit 2) on any other command, where they would be silently ignored.
+  The same goes for every storage flag outside its storage command.
 
 ```bash
 # runtime-only, locked secrets for an application, from a file
 coolify-harness env diff  --app my-app --from-file .env.secrets --runtime-only --lock
-coolify-harness env apply --app my-app --from-file .env.secrets --runtime-only --lock --apply --json
+coolify-harness env apply --app my-app --from-file .env.secrets --runtime-only --lock --apply --force --json
 coolify-harness deploy    --app my-app --wait          # env changes are inert until a deploy
 ```
 
@@ -415,7 +416,7 @@ service (a template's postgres) use other endpoints and are not covered yet.
 coolify-harness storage list   --app my-app [--json]
 coolify-harness storage add    --app my-app --mount /data [--name data] [--apply]          # Docker volume
 coolify-harness storage add    --app my-app --mount /uploads --host-path /srv/uploads [--apply]  # bind mount
-coolify-harness storage update --app my-app (--mount /data | --storage UUID) [--new-mount /var/data] [--name new --force] [--preview-suffix true|false] [--apply]
+coolify-harness storage update --app my-app (--mount /data | --storage UUID) [--new-mount /var/data] [--name new] [--preview-suffix true|false] [--apply [--force]]
 coolify-harness storage delete --app my-app (--mount /data | --storage UUID) [--apply [--force]]
 coolify-harness storage backup set    --app my-app --mount /data --frequency '0 3 * * *' [--keep 7] [--keep-days N] [--s3 S3_UUID [--keep-s3 N] [--keep-days-s3 N] [--no-local]] [--stop-during-backup] [--disabled] [--backup-timeout SEC] [--apply]
 coolify-harness storage backup delete --app my-app --mount /data [--apply --force]
@@ -438,30 +439,40 @@ Works on applications, services and standalone databases.
   a no-op (exit 0, `"action": "none"`); a different one is a conflict (exit 2, `STORAGE_CONFLICT`,
   nothing sent) — Coolify itself would happily create a second mount at the same path.
 - A service storage belongs to one of its sub-resources: `--service <name>` (as in `logs`), or the
-  only one there is. A service's storages, and those of a docker-compose application, come from
-  its compose file: Coolify refuses to move, rename or delete them (the harness says so first);
-  only `--preview-suffix` can change.
+  only one there is (it also selects among storages at the same path on `update`, `delete` and
+  `backup …`).
+- Coolify treats every **Docker volume** of a service or a docker-compose application as declared
+  by its compose file: it refuses to move, rename or delete one (the harness says so first), and
+  only `--preview-suffix` can change. Their directory and file mounts stay editable. Adding a
+  volume to such a target needs `--force` with `--apply`: once added it can never be renamed or
+  deleted through the API, and only what the compose file declares is sure to be mounted. Prefer
+  `compose set` there.
 - `storage update --name` renames the Docker volume the mount points at. The data does **not**
   move: after the next deploy the container sees a new, empty volume, and the old one stays on the
-  server. It needs `--force`.
+  server. The dry-run shows it; `--apply` needs `--force`.
 - `storage delete`: a volume's Docker volume and data stay on the server; a directory mount inside
   the resource's directory is **deleted on the server** with its content, so `--apply` needs
-  `--force` for one (a directory outside it is left alone). Coolify refuses while the storage has
-  a backup schedule.
+  `--force` for one (a directory outside it is left alone; the harness normalises the path as
+  Coolify does, and a path with `..` counts as inside). Coolify refuses while the storage has a
+  backup schedule.
 
 **Storage backups** (volumes and directory mounts; Coolify 4.5+):
 
 - `storage backup set` **replaces** the storage's schedule. Coolify writes every setting on each
   call and has **no API to read a schedule back**, so the flags describe the whole schedule:
-  anything not given takes Coolify's default (enabled, local only, keep 7, no age limit). The
-  dry-run prints exactly what will be sent; Coolify's answer (the stored schedule) is the
-  confirmation. `--frequency` is a 5-field cron expression or `every_minute`, `hourly`, `daily`,
+  anything not given takes Coolify's default (enabled, local only, keep 7, no age limit). That
+  includes settings the harness does not offer: the size caps (`retention_max_storage_*`, reset
+  to no limit) and extra S3 storages set in the dashboard (reset to the one `--s3`, or none); a
+  lower retention prunes older archives on the next run. The dry-run prints exactly what will be
+  sent; Coolify's answer (the stored schedule) is the confirmation, and the output says when an
+  existing schedule was replaced. `--frequency` is a 5-field cron expression or `every_minute`, `hourly`, `daily`,
   `weekly`, `monthly`, `yearly` (also `@daily`…). Archives are kept on
   the server, and on an S3 storage of the team with `--s3 <uuid>` (`--no-local`: S3 only).
   `--stop-during-backup` stops the containers while it runs (needs `deploy`).
 - `storage backup delete` deletes the schedule **and every archive it made, on the server and on
   S3**. `--apply` needs `--force`. No schedule is "nothing to delete" (exit 0).
-- `storage backup run` queues a backup now. Nothing in the API reports how it went: check the
+- `storage backup run` queues a backup now, with the stored schedule's settings (if it has "stop
+  during backup", the containers stop while it runs). Nothing in the API reports how it went: check the
   dashboard. `storage backup get` does not exist for the same reason (exit 2, see below).
 
 ### What the Coolify API cannot do
