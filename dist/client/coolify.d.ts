@@ -1,7 +1,7 @@
 import type { ResolvedTarget } from '../config/schema.js';
 import { type CoolifyClientDeps } from './base.js';
 import { CoolifyInstanceClient } from './instance.js';
-import type { DeployAck, EnvVar, EnvWriteItem, Application, Deployment, DeploymentCancel, MessageAck, Service, Database, ServiceUpdateResponse } from './schemas.js';
+import type { DeployAck, EnvVar, EnvWriteItem, Application, Deployment, DeploymentCancel, MessageAck, Service, Database, ServiceUpdateResponse, StorageList, StorageCreate, StorageUpdate, PersistentStorage, FileStorage, VolumeBackupSchedule, VolumeBackupScheduleResponse, VolumeBackupRun } from './schemas.js';
 import { type WaitOptions } from './wait.js';
 export type { CoolifyClientDeps } from './base.js';
 /**
@@ -52,6 +52,36 @@ export declare class CoolifyClient {
      * Needs the `delete` token ability from Coolify 4.7 (`write` before).
      */
     deleteEnv(envUuid: string): Promise<MessageAck>;
+    /**
+     * Volumes and file/directory mounts of the target (`GET …/storages`). A service returns those of
+     * every sub-resource, tagged with `resource_uuid`. Rows may carry a file's `content` and the
+     * embedded resource: project them (see `storageRows`) before printing.
+     */
+    listStorages(): Promise<StorageList>;
+    /**
+     * Add a volume or a directory bind mount (`POST …/storages`). Not idempotent: Coolify happily
+     * creates a second row for the same mount path, so callers check `listStorages()` first. Takes
+     * effect on the next deploy. A bind mount outside the resource's directory needs `deploy` too.
+     */
+    createStorage(req: StorageCreate): Promise<PersistentStorage | FileStorage | Record<string, never>>;
+    /** Change a storage's name, mount path or preview suffix (`PATCH …/storages`). Takes effect on the next deploy. */
+    updateStorage(req: StorageUpdate): Promise<PersistentStorage | FileStorage | Record<string, never>>;
+    /**
+     * Delete a storage by uuid. Coolify refuses (422) one managed by a compose / service definition
+     * and one that has a backup schedule. A directory mount inside the resource's directory is
+     * deleted on the server too. Needs the `delete` ability from Coolify 4.7 (`write` before).
+     */
+    deleteStorage(storageUuid: string): Promise<MessageAck>;
+    /**
+     * Create or REPLACE the backup schedule of a volume or directory mount
+     * (`PUT …/storages/{uuid}/backups`). Every field left out takes Coolify's default. There is no
+     * endpoint to read a schedule back; the answer is the stored schedule.
+     */
+    setStorageBackup(storageUuid: string, schedule: VolumeBackupSchedule): Promise<VolumeBackupScheduleResponse | Record<string, never>>;
+    /** Delete a storage's backup schedule AND every archive it made, on the server and on S3. */
+    deleteStorageBackup(storageUuid: string): Promise<MessageAck>;
+    /** Queue a backup of a storage now (`POST …/backups/run`, needs `write` and `deploy`). Nothing reports its outcome. */
+    runStorageBackup(storageUuid: string): Promise<VolumeBackupRun>;
     /**
      * Deploy (applications: queue a build; services/databases: start). `force` rebuilds without the
      * Docker cache — a plain redeploy of an unchanged commit reuses the existing image.

@@ -63,11 +63,44 @@ function requireValidKeys(args, fileValues) {
     const where = [badSet > 0 ? `${badSet} from --set` : '', badFile > 0 ? `${badFile} from ${args.fromFile ?? '--from-file'}` : ''].filter(Boolean).join(', ');
     throw new UsageError(`${badSet + badFile} variable name(s) are not valid (${where}): a name starts with a letter or _, contains only letters, digits, _ and ., and is at most 255 characters — nothing was sent. (Names are not echoed: a multi-line value that is not quoted reads as extra names.)`);
 }
+/**
+ * The row flags asked for on the command line, applied to every key of the call. None = the
+ * behaviour of 0.5: a new row gets Coolify's defaults (build-time and runtime, not literal, not
+ * multiline, not locked) and an updated row keeps its flags.
+ */
+export function requestedFlags(args, target) {
+    if ((args.runtimeOnly || args.buildOnly) && target.kind !== 'application') {
+        throw new CoolifyFeatureNotSupportedError(`--${args.runtimeOnly ? 'runtime-only' : 'build-only'} only applies to applications: a ${target.kind} has no build step, and Coolify drops the build-time / runtime flags it is sent. Drop the flag.`);
+    }
+    const flags = {
+        ...(args.runtimeOnly ? { is_runtime: true, is_buildtime: false } : {}),
+        ...(args.buildOnly ? { is_runtime: false, is_buildtime: true } : {}),
+        ...(args.lock ? { is_shown_once: true } : {}),
+        ...(args.literal ? { is_literal: true } : {}),
+        ...(args.multiline ? { is_multiline: true } : {}),
+    };
+    return Object.keys(flags).length > 0 ? flags : undefined;
+}
+const FLAG_LABEL = {
+    is_runtime: 'runtime', is_buildtime: 'build-time', is_shown_once: 'locked', is_literal: 'literal', is_multiline: 'multiline',
+};
+/** Keys the plan would lock for the first time: a lock cannot be lifted (Coolify ≥ 4.7). */
+function newlyLocked(plan) {
+    return (plan.flagChanges ?? []).filter((f) => f.changes.is_shown_once?.to === true).map((f) => f.key);
+}
 function printPlanText(plan) {
     print(`scope: ${plan.scope ?? 'production'}`);
     print(`creates: ${plan.creates.map((c) => c.key).join(', ') || '(none)'}`);
     print(`updates: ${plan.updates.map((u) => u.key).join(', ') || '(none)'}`);
     print(`unchanged: ${plan.unchanged.length}`);
+    for (const f of plan.flagChanges ?? []) {
+        const parts = Object.entries(f.changes).map(([flag, c]) => `${FLAG_LABEL[flag] ?? flag} ${c.from === null ? '' : `${c.from ? 'on' : 'off'}→`}${c.to ? 'on' : 'off'}`);
+        print(`flags: ${f.key}: ${parts.join(', ')}`);
+    }
+    const locking = newlyLocked(plan);
+    if (locking.length > 0) {
+        print(`PERMANENT: --lock makes ${locking.join(', ')} unreadable for good (Coolify keeps a lock and never returns the value again); --apply needs --force`);
+    }
     if (plan.duplicateKeyDrift.length > 0) {
         print(`DUPLICATE-KEY DRIFT: ${plan.duplicateKeyDrift.map((d) => d.key).join(', ')}`);
     }
@@ -84,11 +117,13 @@ async function buildPlan(args, deps) {
     const target = deps.resolveTargetFor(args);
     const scope = scopeFor(args, target);
     // Read the desired values first: a bad --from-file is a usage error, not worth a request.
+    const wanted = requestedFlags(args, target);
     const merged = await resolveValues(args, deps);
     const client = deps.clientFactory(target);
     const current = await withScope('read:sensitive', () => client.listEnvs());
     requireValues(current);
-    return { target, client, plan: planEnvWrite(current, { values: merged, scope }) };
+    const flags = wanted ? Object.fromEntries(Object.keys(merged).map((k) => [k, wanted])) : undefined;
+    return { target, client, plan: planEnvWrite(current, { values: merged, scope, ...(flags ? { flags } : {}) }) };
 }
 function failOnDrift(args, plan) {
     if (args.failOnDrift && plan.duplicateKeyDrift.length > 0) {
@@ -126,10 +161,14 @@ export async function runEnvApply(args, deps) {
             printJson({ ...base, dryRun: !args.apply, applied: [], confirmed: null });
         failOnDrift(args, plan);
     }
+    const locking = newlyLocked(plan);
     if (!args.apply) {
         if (!args.json)
-            print('Dry-run. Re-run with --apply to write.');
-        return { code: EXIT.ok, doc: { ...base, dryRun: true, applied: [], confirmed: null } };
+            print(`Dry-run. Re-run with --apply${locking.length > 0 ? ' --force' : ''} to write.`);
+        return { code: EXIT.ok, doc: { ...base, dryRun: true, applied: [], confirmed: null, ...(locking.length > 0 ? { requiresForce: true, newlyLocked: locking } : {}) } };
+    }
+    if (locking.length > 0 && !args.force) {
+        throw new UsageError(`--lock would lock ${locking.join(', ')} for good: Coolify never returns a locked value and keeps the lock whatever is sent later. Add --force to confirm. Nothing was sent.`);
     }
     let result;
     try {
@@ -156,6 +195,9 @@ export async function runEnvApply(args, deps) {
     if (!args.json) {
         if (result.confirmError !== undefined)
             warn(`WARNING: the write succeeded but could not be re-read: ${result.confirmError}`);
+        if (result.valueUnverified && result.valueUnverified.length > 0 && result.confirmed) {
+            print(`locked (value not readable, confirmed by row, lock and flags only): ${result.valueUnverified.join(', ')}`);
+        }
         print(result.applied.length === 0
             ? 'Nothing to write: every key already holds its value.'
             : result.confirmError !== undefined
@@ -170,6 +212,8 @@ export async function runEnvApply(args, deps) {
             applied: result.applied.map((i) => i.key),
             // null = could not be checked (the re-read failed), as for compose / proxy / database set.
             confirmed: result.confirmError !== undefined ? null : result.confirmed,
+            // Keys whose confirmation could not compare the value (locked rows): row, lock and flags only.
+            ...(result.valueUnverified ? { valueUnverified: result.valueUnverified } : {}),
             ...(result.confirmError !== undefined ? { confirmError: result.confirmError } : {}),
         },
     };

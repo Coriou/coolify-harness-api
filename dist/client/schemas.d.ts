@@ -413,6 +413,146 @@ export declare const BackupExecutionsResponseSchema: z.ZodObject<{
         created_at: z.ZodOptional<z.ZodNullable<z.ZodString>>;
     }, z.core.$loose>>;
 }, z.core.$loose>;
+/**
+ * A Docker volume mount (`LocalPersistentVolume`) from `GET /{applications|services|databases}/{uuid}/storages`.
+ * `name` is the full Docker volume name (`<resource uuid>-<name>` when it was created through the
+ * API). `host_path` is set for a bind mount declared in a docker-compose. A service lists the
+ * volumes of all its sub-resources, each with `resource_uuid` / `resource_type`. Checked on 4.7.10.
+ */
+export declare const PersistentStorageSchema: z.ZodObject<{
+    uuid: z.ZodString;
+    name: z.ZodString;
+    mount_path: z.ZodString;
+    host_path: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    is_preview_suffix_enabled: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    resource_uuid: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    resource_type: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    created_at: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    updated_at: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+}, z.core.$loose>;
+export type PersistentStorage = z.infer<typeof PersistentStorageSchema>;
+/**
+ * A file or directory mount (`LocalFileVolume`). `content` is the file's content (only for a
+ * read:sensitive token) and may hold secrets; rows also embed the whole `resource` (application,
+ * server, settings). Neither is ever printed: commands project the fields below.
+ */
+export declare const FileStorageSchema: z.ZodObject<{
+    uuid: z.ZodString;
+    mount_path: z.ZodString;
+    fs_path: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    content: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    is_directory: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    is_host_file: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    is_based_on_git: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    is_preview_suffix_enabled: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    resource_uuid: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    resource_type: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    created_at: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    updated_at: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+}, z.core.$loose>;
+export type FileStorage = z.infer<typeof FileStorageSchema>;
+export declare const StorageListSchema: z.ZodObject<{
+    persistent_storages: z.ZodArray<z.ZodObject<{
+        uuid: z.ZodString;
+        name: z.ZodString;
+        mount_path: z.ZodString;
+        host_path: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        is_preview_suffix_enabled: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+        resource_uuid: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        resource_type: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        created_at: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        updated_at: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    }, z.core.$loose>>;
+    file_storages: z.ZodArray<z.ZodObject<{
+        uuid: z.ZodString;
+        mount_path: z.ZodString;
+        fs_path: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        content: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        is_directory: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+        is_host_file: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+        is_based_on_git: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+        is_preview_suffix_enabled: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+        resource_uuid: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        resource_type: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        created_at: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+        updated_at: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    }, z.core.$loose>>;
+}, z.core.$loose>;
+export type StorageList = z.infer<typeof StorageListSchema>;
+/**
+ * `POST …/storages`. A Docker volume is `type: persistent` with a `name`; a bind mount of a host
+ * directory is `type: file` with `is_directory: true` and `fs_path`. `resource_uuid` (the
+ * sub-application or sub-database) is required for services and refused elsewhere. File mounts
+ * with `content` are not offered by the harness (the content is a document that may hold secrets).
+ */
+export declare const StorageCreateSchema: z.ZodObject<{
+    type: z.ZodEnum<{
+        file: "file";
+        persistent: "persistent";
+    }>;
+    name: z.ZodOptional<z.ZodString>;
+    mount_path: z.ZodString;
+    is_directory: z.ZodOptional<z.ZodBoolean>;
+    fs_path: z.ZodOptional<z.ZodString>;
+    resource_uuid: z.ZodOptional<z.ZodString>;
+}, z.core.$strict>;
+export type StorageCreate = z.infer<typeof StorageCreateSchema>;
+/** `PATCH …/storages`: the storage is named by `uuid` and its `type`; only these fields can change. */
+export declare const StorageUpdateSchema: z.ZodObject<{
+    uuid: z.ZodString;
+    type: z.ZodEnum<{
+        file: "file";
+        persistent: "persistent";
+    }>;
+    name: z.ZodOptional<z.ZodString>;
+    mount_path: z.ZodOptional<z.ZodString>;
+    is_preview_suffix_enabled: z.ZodOptional<z.ZodBoolean>;
+}, z.core.$strict>;
+export type StorageUpdate = z.infer<typeof StorageUpdateSchema>;
+/**
+ * `PUT …/storages/{storage_uuid}/backups`. A REPLACEMENT: Coolify writes every column on each
+ * call, so a field left out takes its default (enabled, local only, keep 7) rather than keeping
+ * its current value — and no endpoint reads the current schedule back.
+ */
+export declare const VolumeBackupScheduleSchema: z.ZodObject<{
+    frequency: z.ZodString;
+    enabled: z.ZodOptional<z.ZodBoolean>;
+    save_s3: z.ZodOptional<z.ZodBoolean>;
+    disable_local_backup: z.ZodOptional<z.ZodBoolean>;
+    stop_during_backup: z.ZodOptional<z.ZodBoolean>;
+    s3_storage_uuid: z.ZodOptional<z.ZodString>;
+    retention_amount_locally: z.ZodOptional<z.ZodNumber>;
+    retention_days_locally: z.ZodOptional<z.ZodNumber>;
+    retention_amount_s3: z.ZodOptional<z.ZodNumber>;
+    retention_days_s3: z.ZodOptional<z.ZodNumber>;
+    timeout: z.ZodOptional<z.ZodNumber>;
+}, z.core.$strict>;
+export type VolumeBackupSchedule = z.infer<typeof VolumeBackupScheduleSchema>;
+/** Answer of the backup-schedule PUT (201 created / 200 updated): the stored schedule. */
+export declare const VolumeBackupScheduleResponseSchema: z.ZodObject<{
+    uuid: z.ZodString;
+    message: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    storage_uuid: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    storage_type: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    frequency: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    enabled: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    save_s3: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    disable_local_backup: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    stop_during_backup: z.ZodOptional<z.ZodNullable<z.ZodBoolean>>;
+    s3_storage_uuid: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+    retention_amount_locally: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    retention_days_locally: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    retention_amount_s3: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    retention_days_s3: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+    timeout: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
+}, z.core.$loose>;
+export type VolumeBackupScheduleResponse = z.infer<typeof VolumeBackupScheduleResponseSchema>;
+/** `POST …/backups/run`: `{ message: 'Storage backup queued.', uuid }` (the schedule's uuid). */
+export declare const VolumeBackupRunSchema: z.ZodObject<{
+    message: z.ZodString;
+    uuid: z.ZodOptional<z.ZodNullable<z.ZodString>>;
+}, z.core.$loose>;
+export type VolumeBackupRun = z.infer<typeof VolumeBackupRunSchema>;
 export declare const RuntimeLogsResponseSchema: z.ZodObject<{
     logs: z.ZodOptional<z.ZodString>;
 }, z.core.$loose>;

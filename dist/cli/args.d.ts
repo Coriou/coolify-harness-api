@@ -30,6 +30,14 @@ declare const COMMANDS: {
     readonly 'database set': "database-set";
     readonly 'database backups': "database-backups";
     readonly 'database backup': "database-backup";
+    readonly 'storage list': "storage-list";
+    readonly 'storage add': "storage-add";
+    readonly 'storage update': "storage-update";
+    readonly 'storage delete': "storage-delete";
+    readonly 'storage backup get': "storage-backup-get";
+    readonly 'storage backup set': "storage-backup-set";
+    readonly 'storage backup delete': "storage-backup-delete";
+    readonly 'storage backup run': "storage-backup-run";
     readonly help: "help";
 };
 /** Every command as typed on the command line (`env diff`, `deploy`, …). */
@@ -88,6 +96,42 @@ export interface ParsedArgs {
      * on the command line.)
      */
     tokenFiles?: string[];
+    /** `--runtime-only`: available to the running container only (is_runtime, not is_buildtime). */
+    runtimeOnly?: boolean;
+    /** `--build-only`: available to the build only (is_buildtime, not is_runtime). */
+    buildOnly?: boolean;
+    /** `--lock`: is_shown_once — the value can never be read back, by anyone. Permanent. */
+    lock?: boolean;
+    /** `--literal`: is_literal — `$OTHER` in the value is not expanded. */
+    literal?: boolean;
+    /** `--multiline`: is_multiline. */
+    multiline?: boolean;
+    /** `--mount PATH`: the container path of a storage (adds it, or selects it). */
+    mount?: string;
+    /** `--name NAME`: volume name (Coolify prefixes it with the resource uuid). */
+    name?: string;
+    /** `--host-path PATH`: bind this host directory instead of creating a Docker volume. */
+    hostPath?: string;
+    /** `--storage UUID`: select a storage by its uuid. */
+    storage?: string;
+    /** `--new-mount PATH`: `storage update`, the new container path. */
+    newMount?: string;
+    /** `--preview-suffix true|false`: `storage update`, the `-pr-N` suffix for preview deployments. */
+    previewSuffix?: boolean;
+    frequency?: string;
+    /** `--s3 UUID`: also upload to this S3 storage. */
+    s3?: string;
+    keep?: number;
+    keepDays?: number;
+    keepS3?: number;
+    keepDaysS3?: number;
+    /** `--no-local`: keep backups on S3 only (needs --s3). */
+    noLocal?: boolean;
+    stopDuringBackup?: boolean;
+    /** `--disabled`: store the schedule switched off. */
+    disabled?: boolean;
+    /** `--backup-timeout SEC`: 60–36000. */
+    backupTimeout?: number;
 }
 export declare function parseArgs(argv: string[]): ParsedArgs;
 export {};

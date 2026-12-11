@@ -18,6 +18,7 @@ that the redaction tests look for.
 | `deployment.json` | `GET /deployments/{uuid}` (finished, with the embedded `application`) |
 | `deployments-running.json` | `GET /deployments` (nothing queued at recording time) |
 | `runtime-logs.json` | `GET /applications/{uuid}/logs?lines=3` |
+| `storages-application.json`, `storages-service.json`, `storages-database.json` | `GET /{applications,services,databases}/{uuid}/storages` — **recorded on Coolify 4.7.10** (2026-12-11), arrays cut to their first row(s); the file row keeps the embedded `resource` and a planted `content` secret |
 
 Not recordings, built by hand in the same shape:
 

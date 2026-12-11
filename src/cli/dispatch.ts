@@ -87,6 +87,7 @@ export async function dispatch(args: ParsedArgs): Promise<number> {
     case 'server-patch':
     case 'server-reboot':
     case 'instance-upgrade':
+    case 'storage-backup-get':
       return (await import('./commands/instance.js')).notInApi(args);
     default:
       break;
@@ -118,6 +119,13 @@ export async function dispatch(args: ParsedArgs): Promise<number> {
     case 'database-set': return (await import('./commands/database.js')).databaseSet(args, deps);
     case 'database-backups': return (await import('./commands/database.js')).databaseBackups(args, deps);
     case 'database-backup': return (await import('./commands/database.js')).databaseBackup(args, deps);
+    case 'storage-list': return (await import('./commands/storage.js')).storageList(args, deps);
+    case 'storage-add': return (await import('./commands/storage.js')).storageAdd(args, deps);
+    case 'storage-update': return (await import('./commands/storage.js')).storageUpdate(args, deps);
+    case 'storage-delete': return (await import('./commands/storage.js')).storageDelete(args, deps);
+    case 'storage-backup-set': return (await import('./commands/storage.js')).storageBackupSet(args, deps);
+    case 'storage-backup-delete': return (await import('./commands/storage.js')).storageBackupDelete(args, deps);
+    case 'storage-backup-run': return (await import('./commands/storage.js')).storageBackupRun(args, deps);
     default:
       // Unreachable through parseArgs; a caller that builds ParsedArgs by hand still gets an error.
       throw new UsageError('Unknown command. Run `coolify-harness help`.');

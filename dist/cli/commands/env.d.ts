@@ -1,8 +1,16 @@
 import type { ParsedArgs } from '../args.js';
+import { type EnvFlags } from '../../client/safe-write.js';
+import type { ResolvedTarget } from '../../config/schema.js';
 import { type CmdDeps } from '../deps.js';
 export { parseDotenv } from '../dotenv.js';
 /** Kept for backwards compatibility; every command now shares CmdDeps. */
 export type EnvCmdDeps = CmdDeps;
+/**
+ * The row flags asked for on the command line, applied to every key of the call. None = the
+ * behaviour of 0.5: a new row gets Coolify's defaults (build-time and runtime, not literal, not
+ * multiline, not locked) and an updated row keeps its flags.
+ */
+export declare function requestedFlags(args: ParsedArgs, target: Pick<ResolvedTarget, 'kind'>): Partial<EnvFlags> | undefined;
 /**
  * `env diff`: read-only plan. JSON: the plan, with every value redacted (creates/updates keep
  * their keys and flags; `value` becomes `[REDACTED] (N chars)`).

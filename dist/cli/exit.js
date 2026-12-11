@@ -1,4 +1,4 @@
-import { CatalogStaleError, DuplicateKeyDriftError, CoolifyAuthError, CoolifyAuthScopeError, LockedVarError, CoolifyFeatureNotSupportedError, CoolifyWaitTimeoutError, ConfigError, MissingTokenError, UsageError, InvalidInputError, CoolifyHarnessError, EnvChangesPendingError, } from '../errors/index.js';
+import { CatalogStaleError, DuplicateKeyDriftError, CoolifyAuthError, CoolifyAuthScopeError, LockedVarError, CoolifyFeatureNotSupportedError, CoolifyWaitTimeoutError, ConfigError, MissingTokenError, UsageError, InvalidInputError, CoolifyHarnessError, EnvChangesPendingError, StorageConflictError, } from '../errors/index.js';
 /**
  * Process exit codes. Part of the CLI contract: values are never reused or renumbered.
  * 1 covers everything not listed (Coolify 4xx/5xx answers, network failures, contract errors);
@@ -15,7 +15,7 @@ export function errorToExitCode(err) {
         return EXIT.drift;
     if (err instanceof CoolifyAuthScopeError || err instanceof CoolifyAuthError || err instanceof MissingTokenError)
         return EXIT.authScope;
-    if (err instanceof ConfigError || err instanceof UsageError || err instanceof InvalidInputError)
+    if (err instanceof ConfigError || err instanceof UsageError || err instanceof InvalidInputError || err instanceof StorageConflictError)
         return EXIT.usage;
     if (err instanceof LockedVarError)
         return EXIT.lockedVar;

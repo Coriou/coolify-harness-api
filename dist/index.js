@@ -4,6 +4,7 @@ export { defineConfig, loadConfig, loadConfigModule, resolveTarget, resolveInsta
 export { CoolifyClient } from './client/coolify.js';
 export { CoolifyInstanceClient } from './client/instance.js';
 export { planEnvWrite, applyEnvWrite, buildAuditRecord, isLockedRow } from './client/safe-write.js';
+export { storageRows, normalizeMountPath, mountPathProblem, hostPathProblem, defaultVolumeName, fullVolumeName, rowsAtMount, isBackupable, } from './client/storage.js';
 export { redactDeep, redactDocument, redactCommandLine, redactUrlCredentials } from './client/redact.js';
 export { listServiceImages, setServiceImage, splitImageRef, isValidImageRef, formatRedactedDiff } from './client/compose.js';
 export { generateCatalog, buildArtifacts } from './catalog/generate.js';

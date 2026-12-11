@@ -20,6 +20,8 @@ export type TargetClient = Pick<
   | 'getRuntimeLogs'
   | 'listDeployments' | 'getDeployment' | 'getLatestDeployment' | 'getLatestBuildLogs'
   | 'waitForDeployment' | 'cancelDeployment'
+  | 'listStorages' | 'createStorage' | 'updateStorage' | 'deleteStorage'
+  | 'setStorageBackup' | 'deleteStorageBackup' | 'runStorageBackup'
 >;
 
 export type InstanceClient = Pick<

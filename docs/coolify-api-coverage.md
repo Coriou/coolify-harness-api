@@ -1,7 +1,7 @@
 # Coolify API coverage
 
-**Pinned contract: Coolify 4.7.5** — verified 2026-11-16. Tested range: **4.5.0 – 4.7.5**
-(`TESTED_COOLIFY` in `src/version.ts`).
+**Pinned contract: Coolify 4.7.10** — verified 2026-12-11 (4.7.5 on 2026-11-16). Tested range:
+**4.5.0 – 4.7.10** (`TESTED_COOLIFY` in `src/version.ts`).
 
 How it was verified:
 
@@ -13,7 +13,46 @@ How it was verified:
 - mutations were **not** run against live instances: their request and response shapes come from
   the controller source and are exercised against fixtures and mocks.
 
-4.7.5 is also the latest stable Coolify release at the time of writing.
+4.7.10 is the latest stable Coolify release at the time of writing.
+
+## 4.7.5 → 4.7.10 (verified 2026-12-11)
+
+- `routes/api.php` and `openapi.yaml`: **the same routes, methods and ability middleware**. The
+  storage and storage-backup handlers did not change either (`VolumeBackupsController` is
+  byte-identical); the storage handlers are the same as on 4.5.0 apart from `delete` needing the
+  `delete` ability from 4.7.
+- `POST /applications/{uuid}/start` and `/restart`: a **skipped** request (same commit already
+  queued or building) now answers with the `deployment_uuid` it skipped for, and a full deployment
+  queue answers **429** "Deployment queue is full" (it answered "queued" with a uuid that was never
+  created). `deploy --wait` follows the uuid it is given; a 429 is retried with backoff (nothing
+  was queued) and then reported with Coolify's message. The 4.7.5 handling stays for older
+  versions.
+- Who may read secrets is now decided per resource (`canReadResourceSecretsFromApi`) rather than
+  per request; for a team-wide `read:sensitive` token of an admin/owner nothing changes.
+- `DELETE /applications|databases/{uuid}` take `delete_backups` (not wrapped).
+- Read live, read-only, on a 4.7.10 instance and parsed with the harness's schemas:
+  `instance info`, `config doctor`, `status`, `env list`, `storage list`, `deployments` (one
+  application and the running list), `servers`, `server get`, `proxy get`, `databases`,
+  `database get`, and `storage list` / `env list` / `status` on a service and a standalone
+  database. The env rows have the same keys as on 4.7.5. Mutations were run as dry-runs against
+  that instance (they only read) and exercised with fixtures and mocks.
+
+## Storages (wrapped in 0.6.0; behaviour from the 4.7.10 controllers)
+
+| Endpoint | What Coolify does | Harness |
+|---|---|---|
+| `GET …/storages` | `{ persistent_storages, file_storages }`. A file row carries its `content` (only for a token that may read the resource's secrets) and embeds the **whole resource** (application, server, settings). A service lists the storages of every sub-resource, each with `resource_uuid` / `resource_type`. | `storage list` projects kind, path, name / host path, uuid, content length: never the content or the embedded resource. |
+| `POST …/storages` | `type: persistent` + `name` + `mount_path` → a Docker volume named `<resource uuid>-<name>` (name pattern `^[a-zA-Z0-9][a-zA-Z0-9._-]*$`). `type: file` + `is_directory` + `fs_path` → a bind mount of a host directory (relative = inside `/data/coolify/<family>/<uuid>`; outside it needs `deploy`). Services require `resource_uuid`. Unknown fields: 422. **No duplicate check**: a second storage at the same mount path is created. Multi-server applications cannot have volumes (422). A volume added to a service or a docker-compose application is then read-only for the API (below). | `storage add`: reads first; the same storage is a no-op, another one at the path is exit 2. A volume on a service or docker-compose application needs `--force`. |
+| `PATCH …/storages` | Body `{ uuid, type, name?, mount_path?, is_preview_suffix_enabled? }`. `name` is stored **as sent** (no prefix). Read-only storages (`shouldBeReadOnlyInUI`: every **volume** of a service or a docker-compose application, and any storage the compose mounts `:ro`) accept only `is_preview_suffix_enabled` (422). Directory and file mounts of a service stay editable. | `storage update`: prefixes `--name` like a create, refuses changes to a compose-managed volume first, `--force` with `--apply` for a rename (the mount then points at a new, empty volume). |
+| `DELETE …/storages/{storage_uuid}` | 422 for a read-only storage (as above) and for one with a backup schedule. A directory or file mount inside the resource directory (after normalising the path) is deleted on the server with `rm -rf`; a volume's Docker volume is not removed. | `storage delete` says which, and needs `--force` to delete such a directory. |
+| `PUT …/storages/{storage_uuid}/backups` | One schedule per storage (`updateOrCreate`). **Every column is written on each call**: omitted settings return to their defaults (enabled, local, keep 7, no age limit). `frequency`: cron or `every_minute`/`hourly`/`daily`/`weekly`/`monthly`/`yearly`/`@…`. Volumes and directory mounts only. `stop_during_backup` needs `deploy`; a new S3 storage needs the team-credentials permission (admin/owner). Answers the stored schedule (201 created / 200 updated). Also resets what the harness does not offer: `retention_max_storage_*` (0 = no cap) and the schedule's S3 storages (synced to the one sent). | `storage backup set` sends the whole schedule and shows it; the answer is the confirmation. |
+| `DELETE …/storages/{storage_uuid}/backups` | Deletes the schedule **and every archive, locally and on S3**. 409 while a backup runs; 404 when there is none. | `storage backup delete`: `--apply` needs `--force`; 404 = nothing to do. |
+| `POST …/storages/{storage_uuid}/backups/run` | Needs `write` **and** `deploy`. Queues `VolumeBackupJob`; answers `{ message, uuid }`. | `storage backup run`. |
+| — | **No endpoint reads a schedule or its executions.** | `storage backup get` is exit 2, pointing at the dashboard. |
+
+Verdict on the backup endpoints: they work, but they are write-only. The harness wraps them
+because a schedule is otherwise dashboard-only, and spells out the two traps (a PUT resets what it
+omits, including the size caps and extra S3 storages; a DELETE destroys the archives).
 
 ## What changed between 4.5.0 and 4.7.5 (for the endpoints the harness uses)
 
@@ -63,10 +102,10 @@ Behaviours that are the same on 4.5.0 and 4.7.5 and that the harness now handles
 
 ## What the Coolify API does not expose (and the harness therefore does not do)
 
-The Coolify dashboard nags about these, but **4.7.5 still has no API endpoint for any of them**
-(checked in `routes/api.php` of `v4.7.5`). They are Livewire (dashboard) actions only. The CLI
-commands `server patch`, `server reboot` and `instance upgrade` exist only to say so (exit 2) and
-point at the dashboard. The harness will never SSH into a server or write Coolify's database to
+The Coolify dashboard nags about these, but **4.7.10 still has no API endpoint for any of them**
+(checked in `routes/api.php` of `v4.7.10`). They are Livewire (dashboard) actions only. The CLI
+commands `server patch`, `server reboot`, `instance upgrade` and `storage backup get` exist only to
+say so (exit 2) and point at the dashboard. The harness will never SSH into a server or write Coolify's database to
 emulate them.
 
 | Dashboard nag | API? | Where to do it |
@@ -78,6 +117,7 @@ emulate them.
 | Restart proxy | **Yes** | `POST /servers/{uuid}/proxy/restart` → `proxy restart --apply` |
 | Wait for a deployment | **No** (no long-poll, no stream) | `deploy --wait` polls `GET /deployments/{uuid}` (2 s growing to 5 s) |
 | Read a deployment without its log | **No** (the log is embedded in every row) | `--no-logs` drops it from the output; the download cannot be avoided |
+| Read a storage backup schedule or its runs | **No** (only PUT / DELETE / run) | The resource's Persistent Storage page; `storage backup set` prints what it stores |
 
 How the proxy version change works:
 - `PATCH /servers/{uuid}/proxy` only accepts `redirect_enabled`, `redirect_url`, `proxy_error_page`,
@@ -90,16 +130,16 @@ How the proxy version change works:
   admin/owner and whose token covers the whole team, and only once Coolify has stored it. Coolify
   refuses a compose whose `container_name` is not `coolify-proxy`.
 
-## Abilities (from `routes/api.php` middleware, 4.7.5)
+## Abilities (from `routes/api.php` middleware, 4.7.5 and 4.7.10)
 
 | Ability | Needed for |
 |---|---|
 | `read` | `version`, list/get applications, services, databases, servers, server resources, proxy settings, deployments, env **rows**, backups |
 | `read:sensitive` | env **values**; runtime logs (apps, services, databases); deployment build `logs`; proxy `configuration`; backup execution `message`. The token's user must also be a team admin/owner. |
-| `write` | env create/update, `PATCH` service / database / proxy settings, backup config |
-| `delete` | every `DELETE` route — for the harness: env delete (new in 4.7; `write` before) |
+| `write` | env create/update, `PATCH` service / database / proxy settings, backup config, storage create/update, storage backup schedule |
+| `delete` | every `DELETE` route — for the harness: env delete, storage delete, storage backup delete (new in 4.7; `write` before) |
 | `deploy` | `POST …/start`, `…/restart`, `POST /deploy`, `POST /deployments/{uuid}/cancel`, `POST /servers/{uuid}/proxy/restart` |
-| `write` **and** `deploy` | `PUT /servers/{uuid}/proxy/configuration`; `PATCH /databases/{uuid}` when it sends `is_public` or `instant_deploy`; backup `backup_now`; changing `proxy_type` |
+| `write` **and** `deploy` | `PUT /servers/{uuid}/proxy/configuration`; `PATCH /databases/{uuid}` when it sends `is_public` or `instant_deploy`; backup `backup_now`; changing `proxy_type`; `POST …/storages/{uuid}/backups/run`; a bind mount outside the resource directory; a storage schedule with `stop_during_backup` |
 | `root` | everything |
 
 ## Not wrapped yet: worth adding next
@@ -111,8 +151,11 @@ How the proxy version change works:
 - `GET /vulnerabilities`, `GET /{applications,services,databases}/{uuid}/vulnerabilities` (4.7):
   image-scan findings. Image scanning is off on the instances this release was verified on, so the
   payload could not be recorded.
-- Env write flags: the bulk endpoint accepts `is_buildtime`, `is_runtime` and `comment` (applications).
-  `EnvWriteItemSchema` passes them through for library callers; there is no CLI flag yet.
+- Env `comment` (applications, services, databases): accepted by the bulk endpoint and passed
+  through by `EnvWriteItemSchema`; no CLI flag. (`is_buildtime` / `is_runtime`, the lock, literal
+  and multiline are CLI flags since 0.6.0.)
+- File mounts with content (`storage add` of a file): the content is a document that may hold
+  secrets and Coolify writes it on the server at once (needs `deploy`); not offered yet.
 - Service sub-resources: `GET/PATCH /services/{uuid}/applications/{app_uuid}`,
   `…/databases/{database_uuid}` (incl. a service database's `is_public`), and per-container
   start/stop/restart.
@@ -120,15 +163,16 @@ How the proxy version change works:
 - `GET /applications/{uuid}/rollback-images` + `POST …/rollback`.
 - `POST /servers/{uuid}/docker-cleanup/run` and its executions.
 - `GET /audit-events`.
-- `PATCH /applications/{uuid}` (general app settings), scheduled tasks, storages, tags, projects,
-  DNS records, secret-manager sources.
+- `PATCH /applications/{uuid}` (general app settings), scheduled tasks, tags, projects,
+  DNS records, secret-manager sources, S3 storages (`/s3-storages`: list them to find the uuid
+  `storage backup set --s3` needs).
 
 ## Endpoint table
 
-<!-- generated from the Coolify 4.7.5 openapi.yaml (coollabsio/coolify tag v4.7.5); 330 operations -->
-**330 operations in the 4.7.5 spec (301 in 4.5.0): 38 used by the CLI, 5 library-only, 287 not wrapped.**
+<!-- generated from the Coolify 4.7.5 openapi.yaml (coollabsio/coolify tag v4.7.5); 330 operations. The v4.7.10 spec has the same 330 paths and methods. -->
+**330 operations in the 4.7.5 and 4.7.10 specs (301 in 4.5.0): 59 used by the CLI, 5 library-only, 266 not wrapped.**
 
-### /applications (8/55)
+### /applications (15/55)
 
 | Method | Path | operationId | Harness | Command / note |
 |---|---|---|---|---|
@@ -152,17 +196,17 @@ How the proxy version change works:
 | GET | `/applications/{uuid}/envs` | list-envs-by-application-uuid | yes | env list/diff/apply/delete |
 | POST | `/applications/{uuid}/envs` | create-env-by-application-uuid | — |  |
 | PATCH | `/applications/{uuid}/envs` | update-env-by-application-uuid | — |  |
-| PATCH | `/applications/{uuid}/envs/bulk` | update-envs-by-application-uuid | yes | env apply (idempotent upsert; preview rows with is_preview) |
+| PATCH | `/applications/{uuid}/envs/bulk` | update-envs-by-application-uuid | yes | env apply (idempotent upsert; preview rows with is_preview; `--runtime-only` / `--build-only` send is_runtime / is_buildtime, `--lock` is_shown_once, `--literal`, `--multiline`) |
 | DELETE | `/applications/{uuid}/envs/{env_uuid}` | delete-env-by-application-uuid | yes | env delete — needs the `delete` ability since 4.7 |
 | POST | `/applications/{uuid}/start` | start-application-by-uuid | yes | deploy [--force] |
 | POST | `/applications/{uuid}/stop` | stop-application-by-uuid | — |  |
 | POST | `/applications/{uuid}/restart` | restart-application-by-uuid | yes | deploy --restart |
 | POST | `/applications/{uuid}/move` | move-application-by-uuid | — |  |
 | POST | `/applications/{uuid}/migrate` | migrate-application-by-uuid | — |  |
-| GET | `/applications/{uuid}/storages` | list-storages-by-application-uuid | — |  |
-| POST | `/applications/{uuid}/storages` | create-storage-by-application-uuid | — |  |
-| PATCH | `/applications/{uuid}/storages` | update-storage-by-application-uuid | — |  |
-| DELETE | `/applications/{uuid}/storages/{storage_uuid}` | delete-storage-by-application-uuid | — |  |
+| GET | `/applications/{uuid}/storages` | list-storages-by-application-uuid | yes | storage list (and before every storage write) |
+| POST | `/applications/{uuid}/storages` | create-storage-by-application-uuid | yes | storage add (volume, or directory bind mount; not idempotent upstream: the harness checks the mount path first) |
+| PATCH | `/applications/{uuid}/storages` | update-storage-by-application-uuid | yes | storage update (--new-mount, --name, --preview-suffix) |
+| DELETE | `/applications/{uuid}/storages/{storage_uuid}` | delete-storage-by-application-uuid | yes | storage delete — needs `delete` since 4.7 |
 | GET | `/applications/{uuid}/tags` | list-tags-by-application-uuid | — |  |
 | POST | `/applications/{uuid}/tags` | create-tag-by-application-uuid | — |  |
 | DELETE | `/applications/{uuid}/tags/{tag_uuid}` | delete-tag-by-application-uuid | — |  |
@@ -183,12 +227,12 @@ How the proxy version change works:
 | GET | `/applications/{uuid}/scheduled-tasks/{task_uuid}/executions` | list-scheduled-task-executions-by-application-uuid | — |  |
 | POST | `/applications/{uuid}/scheduled-tasks/{task_uuid}/execute` | execute-scheduled-task-by-application-uuid | — |  |
 | PATCH | `/applications/{uuid}/secret-manager` | configure-application-secret-manager | — |  |
-| PUT | `/applications/{uuid}/storages/{storage_uuid}/backups` | set-application-storage-backup-schedule | — |  |
-| DELETE | `/applications/{uuid}/storages/{storage_uuid}/backups` | delete-application-storage-backup-schedule | — |  |
-| POST | `/applications/{uuid}/storages/{storage_uuid}/backups/run` | run-application-storage-backup | — |  |
+| PUT | `/applications/{uuid}/storages/{storage_uuid}/backups` | set-application-storage-backup-schedule | yes | storage backup set (replaces the whole schedule; no GET exists) |
+| DELETE | `/applications/{uuid}/storages/{storage_uuid}/backups` | delete-application-storage-backup-schedule | yes | storage backup delete --force (deletes the archives too) |
+| POST | `/applications/{uuid}/storages/{storage_uuid}/backups/run` | run-application-storage-backup | yes | storage backup run (write + deploy) |
 | GET | `/applications/{uuid}/vulnerabilities` | get-application-vulnerabilities | — | new in 4.6 / 4.7 |
 
-### /databases (12/45)
+### /databases (19/45)
 
 | Method | Path | operationId | Harness | Command / note |
 |---|---|---|---|---|
@@ -225,17 +269,17 @@ How the proxy version change works:
 | PATCH | `/databases/{uuid}/envs` | update-env-by-database-uuid | — |  |
 | PATCH | `/databases/{uuid}/envs/bulk` | update-envs-by-database-uuid | yes | env apply |
 | DELETE | `/databases/{uuid}/envs/{env_uuid}` | delete-env-by-database-uuid | yes | env delete — needs the `delete` ability since 4.7 |
-| GET | `/databases/{uuid}/storages` | list-storages-by-database-uuid | — |  |
-| POST | `/databases/{uuid}/storages` | create-storage-by-database-uuid | — |  |
-| PATCH | `/databases/{uuid}/storages` | update-storage-by-database-uuid | — |  |
-| DELETE | `/databases/{uuid}/storages/{storage_uuid}` | delete-storage-by-database-uuid | — |  |
+| GET | `/databases/{uuid}/storages` | list-storages-by-database-uuid | yes | storage list (and before every storage write) |
+| POST | `/databases/{uuid}/storages` | create-storage-by-database-uuid | yes | storage add (volume, or directory bind mount; not idempotent upstream: the harness checks the mount path first) |
+| PATCH | `/databases/{uuid}/storages` | update-storage-by-database-uuid | yes | storage update (--new-mount, --name, --preview-suffix) |
+| DELETE | `/databases/{uuid}/storages/{storage_uuid}` | delete-storage-by-database-uuid | yes | storage delete — needs `delete` since 4.7 |
 | GET | `/databases/{uuid}/tags` | list-tags-by-database-uuid | — |  |
 | POST | `/databases/{uuid}/tags` | create-tag-by-database-uuid | — |  |
 | DELETE | `/databases/{uuid}/tags/{tag_uuid}` | delete-tag-by-database-uuid | — |  |
 | POST | `/databases/{uuid}/clone` | clone-database-by-uuid | — |  |
-| PUT | `/databases/{uuid}/storages/{storage_uuid}/backups` | set-database-storage-backup-schedule | — |  |
-| DELETE | `/databases/{uuid}/storages/{storage_uuid}/backups` | delete-database-storage-backup-schedule | — |  |
-| POST | `/databases/{uuid}/storages/{storage_uuid}/backups/run` | run-database-storage-backup | — |  |
+| PUT | `/databases/{uuid}/storages/{storage_uuid}/backups` | set-database-storage-backup-schedule | yes | storage backup set (replaces the whole schedule; no GET exists) |
+| DELETE | `/databases/{uuid}/storages/{storage_uuid}/backups` | delete-database-storage-backup-schedule | yes | storage backup delete --force (deletes the archives too) |
+| POST | `/databases/{uuid}/storages/{storage_uuid}/backups/run` | run-database-storage-backup | yes | storage backup run (write + deploy) |
 | GET | `/databases/{uuid}/vulnerabilities` | get-database-vulnerabilities | — | new in 4.6 / 4.7 |
 
 ### /deployments (4/4)
@@ -304,7 +348,7 @@ How the proxy version change works:
 | PATCH | `/servers/{uuid}/envs/{env_id}` | update-server-shared-env | — |  |
 | POST | `/servers/vultr` | create-vultr-server | — |  |
 
-### /services (9/56)
+### /services (16/56)
 
 | Method | Path | operationId | Harness | Command / note |
 |---|---|---|---|---|
@@ -352,17 +396,17 @@ How the proxy version change works:
 | POST | `/services/{uuid}/start` | start-service-by-uuid | yes | deploy |
 | POST | `/services/{uuid}/stop` | stop-service-by-uuid | — |  |
 | POST | `/services/{uuid}/restart` | restart-service-by-uuid | yes | deploy --restart [--latest] |
-| GET | `/services/{uuid}/storages` | list-storages-by-service-uuid | — |  |
-| POST | `/services/{uuid}/storages` | create-storage-by-service-uuid | — |  |
-| PATCH | `/services/{uuid}/storages` | update-storage-by-service-uuid | — |  |
-| DELETE | `/services/{uuid}/storages/{storage_uuid}` | delete-storage-by-service-uuid | — |  |
+| GET | `/services/{uuid}/storages` | list-storages-by-service-uuid | yes | storage list (and before every storage write) |
+| POST | `/services/{uuid}/storages` | create-storage-by-service-uuid | yes | storage add (volume, or directory bind mount; not idempotent upstream: the harness checks the mount path first) |
+| PATCH | `/services/{uuid}/storages` | update-storage-by-service-uuid | yes | storage update (--new-mount, --name, --preview-suffix) (a service's volumes: refused, compose-managed; its directory and file mounts: yes) |
+| DELETE | `/services/{uuid}/storages/{storage_uuid}` | delete-storage-by-service-uuid | yes | storage delete — needs `delete` since 4.7 (a service's volumes: refused, compose-managed; its directory and file mounts: yes) |
 | GET | `/services/{uuid}/tags` | list-tags-by-service-uuid | — |  |
 | POST | `/services/{uuid}/tags` | create-tag-by-service-uuid | — |  |
 | DELETE | `/services/{uuid}/tags/{tag_uuid}` | delete-tag-by-service-uuid | — |  |
 | POST | `/services/{uuid}/clone` | clone-service-by-uuid | — |  |
-| PUT | `/services/{uuid}/storages/{storage_uuid}/backups` | set-service-storage-backup-schedule | — |  |
-| DELETE | `/services/{uuid}/storages/{storage_uuid}/backups` | delete-service-storage-backup-schedule | — |  |
-| POST | `/services/{uuid}/storages/{storage_uuid}/backups/run` | run-service-storage-backup | — |  |
+| PUT | `/services/{uuid}/storages/{storage_uuid}/backups` | set-service-storage-backup-schedule | yes | storage backup set (replaces the whole schedule; no GET exists) |
+| DELETE | `/services/{uuid}/storages/{storage_uuid}/backups` | delete-service-storage-backup-schedule | yes | storage backup delete --force (deletes the archives too) |
+| POST | `/services/{uuid}/storages/{storage_uuid}/backups/run` | run-service-storage-backup | yes | storage backup run (write + deploy) |
 | GET | `/services/{uuid}/vulnerabilities` | get-service-vulnerabilities | — | new in 4.6 / 4.7 |
 
 ### /version (1/1)

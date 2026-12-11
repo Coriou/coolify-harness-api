@@ -1,6 +1,6 @@
 {
   "name": "coolify-harness",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Agent control plane for Coolify: a safe CLI + typed library to deploy and wait, manage env vars (dry-run by default, values never printed), read status and logs, edit service composes, the proxy (Traefik) and databases — plus env catalogs generated from Zod schemas.",
   "keywords": [
     "coolify",

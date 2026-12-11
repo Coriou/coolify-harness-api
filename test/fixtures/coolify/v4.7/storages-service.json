@@ -1,0 +1,21 @@
+{
+  "persistent_storages": [
+    {
+      "id": 1,
+      "name": "fixture-resource-uuid-fake-volume-13",
+      "mount_path": "/fixture/mount/14",
+      "host_path": null,
+      "container_id": null,
+      "resource_type": "database",
+      "resource_id": 1,
+      "created_at": "2026-12-11T00:00:00.000000Z",
+      "updated_at": "2026-12-11T00:00:00.000000Z",
+      "is_preview_suffix_enabled": true,
+      "uuid": "fixture-uuid-15",
+      "standalone_sqlite_id": null,
+      "ignores_compose_driver_options": true,
+      "resource_uuid": "fixture-resource-uuid-16"
+    }
+  ],
+  "file_storages": []
+}

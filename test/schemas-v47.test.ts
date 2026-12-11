@@ -22,6 +22,8 @@ describe('Coolify 4.7.5 recorded payloads', () => {
       'deployment-queued.json', 'deployment.json', 'deployments-for-app.json', 'deployments-running.json',
       'envs-compose-blank.json', 'envs-locked.json', 'runtime-logs.json', 'server-domains.json', 'server-proxy.json',
       'server-resources.json', 'server.json', 'servers.json', 'service-envs.json', 'service.json',
+      // Recorded from 4.7.10; parsed and redaction-checked in storage.test.ts.
+      'storages-application.json', 'storages-database.json', 'storages-service.json',
     ]);
   });
 

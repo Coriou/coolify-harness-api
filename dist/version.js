@@ -1,12 +1,13 @@
 /** Version of this package. Kept in sync with package.json by test/version.test.ts. */
-export const HARNESS_VERSION = '0.5.0';
+export const HARNESS_VERSION = '0.6.0';
 /**
  * Coolify versions this release's API contract is verified against: recorded fixtures for both
- * ends (`test/fixtures/coolify/v4.5`, `v4.7`) and a live read-only check on `max`. A live instance
+ * ends (`test/fixtures/coolify/v4.5`, `v4.7`: 4.7.5 payloads, plus storages recorded on 4.7.10),
+ * the upstream routes and controllers diffed between the tags, and a live read-only check on `max`. A live instance
  * outside the range still works as long as Coolify kept the contract; `instance info` and
  * `config doctor` warn so an agent knows contract drift is possible.
  */
-export const TESTED_COOLIFY = { min: '4.5.0', max: '4.7.5' };
+export const TESTED_COOLIFY = { min: '4.5.0', max: '4.7.10' };
 function parseVersion(version) {
     const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim());
     return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;

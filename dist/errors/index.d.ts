@@ -134,3 +134,14 @@ export declare class EnvChangesPendingError extends CoolifyHarnessError {
         keys: string[];
     });
 }
+/**
+ * `storage add` / `storage update`: the mount path is already taken by a different storage of the
+ * resource (Coolify would happily create a second one). Nothing was sent. CLI exit 2.
+ */
+export declare class StorageConflictError extends CoolifyHarnessError {
+    /** uuid of the storage already mounted there. */
+    readonly storageUuid: string;
+    constructor(message: string, opts: {
+        storageUuid: string;
+    });
+}
