@@ -46,7 +46,8 @@ or renamed, and `env apply` without the new flags sends exactly what 0.5 sent. W
     points at a new, empty volume), deleting a directory mount inside the resource's directory
     (Coolify deletes it on the server; the path is normalised as Coolify does before deciding),
     and adding a volume to a service or a docker-compose application (it could never be renamed
-    or deleted through the API afterwards).
+    or deleted through the API afterwards). For a service, `/data/coolify/applications/<uuid>`
+    counts as its directory too (Coolify's older compose parser keeps files there).
   - A file mount's content is never printed, nor the resource Coolify embeds in each file row.
 - **Storage backups** (Coolify 4.5+): `storage backup set` (cron or `daily`/`hourly`/…, retention
   `--keep`/`--keep-days`, S3 with `--s3` / `--keep-s3` / `--keep-days-s3` / `--no-local`,
@@ -78,6 +79,8 @@ or renamed, and `env apply` without the new flags sends exactly what 0.5 sent. W
   `is_buildtime` / `is_runtime` (`FlagChange`, `FlagName` exported). `EnvWriteResult` gains
   `valueUnverified`, `EnvWritePlan` gains `flagChanges`.
 - `--json` error documents carry `storageUuid` for `STORAGE_CONFLICT` (the storage in the way).
+  Dry-run documents say whether `--apply` needs `--force` (`requiresForce`; `env apply` also
+  lists `newlyLocked`).
 - Multi-word commands accept `-` and `:` between any of their words (`storage backup-set`,
   `storage-backup run`, `storage:add`).
 - Storage payload fixtures recorded on 4.7.10 (sanitised), with a planted file-mount secret the

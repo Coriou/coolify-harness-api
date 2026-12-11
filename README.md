@@ -453,8 +453,17 @@ Works on applications, services and standalone databases.
 - `storage delete`: a volume's Docker volume and data stay on the server; a directory mount inside
   the resource's directory is **deleted on the server** with its content, so `--apply` needs
   `--force` for one (a directory outside it is left alone; the harness normalises the path as
-  Coolify does, and a path with `..` counts as inside). Coolify refuses while the storage has a
-  backup schedule.
+  Coolify does, and a path with `..` counts as inside; for a service,
+  `/data/coolify/applications/<uuid>` counts as inside too, as it does for Coolify's older
+  compose parser). Coolify refuses while the storage has a backup schedule. On a service or a
+  docker-compose application, a mount the compose file declares comes back on the next deploy
+  (empty, if its directory was deleted): remove it from the compose file instead.
+- **JSON** (`--json`): every storage document has `dryRun`, `storage` (the uuid; `null` before
+  `storage add` creates one), `note` (the redeploy reminder) and, on `add` / `update` / `delete`,
+  `requiresForce` (whether `--apply` needs `--force`). `storage add` adds `action` (`create` or
+  `none`) and `planned`; `update` adds `changes`; `delete` adds `delete` (the row), `effect` and
+  `destroysHostData`. A dry-run of `env apply` that would lock keys for the first time carries
+  `requiresForce: true` and `newlyLocked`.
 
 **Storage backups** (volumes and directory mounts; Coolify 4.5+):
 
