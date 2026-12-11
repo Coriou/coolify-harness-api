@@ -199,7 +199,7 @@ export async function storageAdd(args, deps) {
         if (args.json)
             printJson(report);
         else
-            print('Dry-run. Re-run with --apply to add it.');
+            print(`Dry-run. Re-run with --apply to add it. Then: ${REDEPLOY_NOTE}`);
         return EXIT.ok;
     }
     const req = bind
@@ -283,7 +283,7 @@ export async function storageUpdate(args, deps) {
         if (args.json)
             printJson(report);
         else
-            print(effective.length === 0 ? 'No changes.' : 'Dry-run. Re-run with --apply to update.');
+            print(effective.length === 0 ? 'No changes.' : `Dry-run. Re-run with --apply to update. Then: ${REDEPLOY_NOTE}`);
         return EXIT.ok;
     }
     const req = { uuid: row.uuid, type: row.apiType };
@@ -341,7 +341,7 @@ export async function storageDelete(args, deps) {
         if (args.json)
             printJson(report);
         else
-            print(`Dry-run. Re-run with --apply${destroys ? ' --force' : ''} to delete. Coolify refuses while the storage has a backup schedule (\`storage backup delete\`).`);
+            print(`Dry-run. Re-run with --apply${destroys ? ' --force' : ''} to delete. Coolify refuses while the storage has a backup schedule (\`storage backup delete\`). Then: ${REDEPLOY_NOTE}`);
         return EXIT.ok;
     }
     if (destroys && !args.force) {
