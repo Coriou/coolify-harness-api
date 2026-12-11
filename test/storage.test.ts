@@ -257,6 +257,20 @@ describe('storage add', () => {
     expect(out[out.length - 1]).toMatch(/"action": "none"/);
   });
 
+  it('a --name copied from `storage list` (already prefixed) is sent without the prefix, once', async () => {
+    const c = storageClient([list(), list([volume('new-1', '/data', 'app-1-data')])]);
+    expect(await storageAdd(a('storage', 'add', '--mount', '/data', '--name', 'app-1-data', '--apply'), cmdDeps(c).deps)).toBe(0);
+    expect(c.createStorage).toHaveBeenCalledWith({ type: 'persistent', name: 'data', mount_path: '/data' });
+    expect(stdout()).toMatch(/confirmed/);
+  });
+
+  it('a relative host path matches the row Coolify stored inside the resource directory', async () => {
+    const c = storageClient([list([], [dirMount('f1', '/up', '/data/coolify/applications/app-1/up')])]);
+    expect(await storageAdd(a('storage', 'add', '--mount', '/up', '--host-path', 'up', '--apply'), cmdDeps(c).deps)).toBe(0);
+    expect(mutations(c)).toBe(0);
+    expect(stdout()).toMatch(/unchanged/);
+  });
+
   it('a different storage at that mount path is a conflict (exit 2), never a second mount', async () => {
     const c = storageClient([list([volume('v1', '/data', 'app-1-other')], [dirMount('f1', '/up', '/srv/up')])]);
     const e1 = await storageAdd(a('storage', 'add', '--mount', '/data', '--name', 'data', '--apply'), cmdDeps(c).deps).catch((e: unknown) => e);
@@ -369,10 +383,24 @@ describe('storage delete', () => {
     expect(audits[0]).toMatchObject({ action: 'storage.delete', keysAffected: ['v1'] });
   });
 
-  it('a directory mount: says the directory is deleted on the server', async () => {
-    const c = storageClient([list([], [dirMount('f1', '/up', '/data/coolify/applications/app-1/up')])]);
+  it('a directory inside the resource directory: Coolify deletes it, so --apply needs --force', async () => {
+    const inside = () => list([], [dirMount('f1', '/up', '/data/coolify/applications/app-1/up')]);
+    const c = storageClient([inside(), inside(), inside(), list()]);
     await storageDelete(a('storage', 'delete', '--storage', 'f1'), cmdDeps(c).deps);
-    expect(stdout()).toMatch(/DELETED on the server/);
+    expect(stdout()).toMatch(/DELETES \/data\/coolify\/applications\/app-1\/up on the server/);
+    expect(stdout()).toMatch(/--apply --force/);
+    await expect(storageDelete(a('storage', 'delete', '--storage', 'f1', '--apply'), cmdDeps(c).deps)).rejects.toThrow(/Add --force/);
+    expect(mutations(c)).toBe(0);
+    const { deps, audits } = cmdDeps(c);
+    expect(await storageDelete(a('storage', 'delete', '--storage', 'f1', '--apply', '--force'), deps)).toBe(0);
+    expect(c.deleteStorage).toHaveBeenCalledWith('f1');
+    expect(audits[0]).toMatchObject({ options: { force: true } });
+  });
+
+  it('a directory outside the resource directory is left alone: no --force needed', async () => {
+    const c = storageClient([list([], [dirMount('f1', '/up', '/srv/up')]), list()]);
+    expect(await storageDelete(a('storage', 'delete', '--storage', 'f1', '--apply'), cmdDeps(c).deps)).toBe(0);
+    expect(c.deleteStorage).toHaveBeenCalledWith('f1');
   });
 
   it('a service storage is refused before anything is sent (Coolify would 422)', async () => {
@@ -472,6 +500,8 @@ describe('storage command line', () => {
     expect(parseArgs(['storage-backup', 'run', '--app', 'w']).command).toBe('storage-backup-run');
     expect(parseArgs(['storage-backup-delete', '--app', 'w']).command).toBe('storage-backup-delete');
     expect(parseArgs(['storage:add', '--app', 'w']).command).toBe('storage-add');
+    expect(parseArgs(['storage', 'backup-set', '--app', 'w']).command).toBe('storage-backup-set');
+    expect(parseArgs(['storage', 'backup:run', '--app', 'w']).command).toBe('storage-backup-run');
     expect(() => parseArgs(['storage', 'backup', '--app', 'w'])).toThrow(/storage backup get`, `storage backup set/);
   });
   it('parses the storage and schedule flags', () => {

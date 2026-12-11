@@ -360,12 +360,15 @@ export async function applyEnvWrite(plan: EnvWritePlan, deps: ApplyDeps): Promis
   }
 
   const scope = plan.scope ?? 'production';
+  // Which row flags the write sets (names, not values): a permanent lock must leave a trace.
+  const flagNames = [...new Set(items.flatMap((i) => FLAG_NAMES.filter((f) => i[f] !== undefined).map((f) => `${f}=${String(i[f])}`)))];
+  const options = { scope, ...(flagNames.length > 0 ? { flags: flagNames.join(',') } : {}) };
   try {
     await deps.client.upsertEnvs(items);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const audit = buildAuditRecord({
-      now, actor: deps.actor, target: deps.target, action: 'env.apply', plan, options: { scope },
+      now, actor: deps.actor, target: deps.target, action: 'env.apply', plan, options,
       keysAffected, outcome: 'failure', error: message,
     });
     deps.logger.error('coolify.env.apply.failed', { action: 'env.apply', keysAffected, error: message });
@@ -376,7 +379,7 @@ export async function applyEnvWrite(plan: EnvWritePlan, deps: ApplyDeps): Promis
   // The write is done: record it NOW. The confirmation read below can fail, hang or be cut short
   // (a closed pipe, Ctrl-C) and the audit log must not miss a mutation that happened.
   const audit = buildAuditRecord({
-    now, actor: deps.actor, target: deps.target, action: 'env.apply', plan, options: { scope },
+    now, actor: deps.actor, target: deps.target, action: 'env.apply', plan, options,
     keysAffected, outcome: 'success',
   });
   await deps.writeAudit(audit);

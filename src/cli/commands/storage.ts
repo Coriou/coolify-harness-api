@@ -172,8 +172,10 @@ export async function storageAdd(args: ParsedArgs, deps: CmdDeps): Promise<numbe
 
   const rows = await readRows(ctx.client);
   const at = rowsAtMount(rows, mountPath, sub);
-  const sameHost = (r: StorageRow): boolean => r.hostPath !== null && hostPath !== undefined
-    && (hostPath.startsWith('/') ? r.hostPath.replace(/\/+$/, '') === hostPath : r.hostPath.replace(/\/+$/, '').endsWith(`/${hostPath.replace(/^\.\//, '')}`));
+  // Coolify stores a relative host path resolved inside the resource's directory: compare that.
+  const resolvedHost = hostPath === undefined ? undefined : hostPath.startsWith('/') ? hostPath : `${resourceDir(ctx.target)}/${hostPath}`;
+  const sameHost = (r: StorageRow): boolean => r.hostPath !== null && resolvedHost !== undefined
+    && r.hostPath.replace(/\/+/g, '/').replace(/(.)\/$/, '$1') === resolvedHost;
   const same = at.find((r) => (bind
     ? r.kind === 'bind' && sameHost(r)
     // No --name: any volume already mounted there is the one asked for.
@@ -211,7 +213,9 @@ export async function storageAdd(args: ParsedArgs, deps: CmdDeps): Promise<numbe
   }
   const req: StorageCreate = bind
     ? { type: 'file', is_directory: true, fs_path: hostPath!, mount_path: mountPath, ...(sub ? { resource_uuid: sub } : {}) }
-    : { type: 'persistent', name: name!, mount_path: mountPath, ...(sub ? { resource_uuid: sub } : {}) };
+    // Coolify prefixes the name with the resource uuid on create: a name copied from `storage list`
+    // (already prefixed) is sent without it, or it would be stored as `<uuid>-<uuid>-<name>`.
+    : { type: 'persistent', name: volumeName!.slice(owner.length + 1), mount_path: mountPath, ...(sub ? { resource_uuid: sub } : {}) };
   const created = await audited(deps, {
     instanceUrl: ctx.target.instanceUrl, kind: ctx.target.kind, uuid: ctx.target.uuid, action: 'storage.create',
     keysAffected: [mountPath], options: { kind: wanted.kind, ...(sub ? { resource: sub } : {}) },
@@ -317,24 +321,30 @@ export async function storageDelete(args: ParsedArgs, deps: CmdDeps): Promise<nu
   const row = await selectRow(args, ctx, rows, 'storage delete');
   const managed = await composeManaged(ctx);
   if (managed) throw new CoolifyFeatureNotSupportedError(`storage delete: Coolify refuses to delete this storage: ${managed}.`);
+  // Coolify deletes a directory or file mount's path on the server when it is inside the
+  // resource's directory (never a host file, never a path outside it).
+  const destroys = row.apiType === 'file' && row.kind !== 'host-file' && (row.hostPath === null || !outsideResourceDir(ctx.target, row.hostPath));
   const effect = row.kind === 'volume'
     ? 'Coolify removes the mount; the Docker volume and its data stay on the server'
-    : row.kind === 'bind'
-      ? 'a directory inside the resource\'s own directory is DELETED on the server with its content; one outside it is left alone'
-      : 'the file is deleted on the server';
-  const report: Record<string, unknown> = { dryRun: !args.apply, delete: row, effect, note: REDEPLOY_NOTE };
+    : destroys
+      ? `Coolify DELETES ${row.hostPath ?? 'the mounted path'} on the server, with its content`
+      : 'Coolify removes the mount and leaves the host path alone';
+  const report: Record<string, unknown> = { dryRun: !args.apply, delete: row, effect, destroysHostData: destroys, note: REDEPLOY_NOTE };
   if (!args.json) {
     print(`delete: ${line(row)}`);
     print(`NOTE: ${effect}.`);
   }
   if (!args.apply) {
     if (args.json) printJson(report);
-    else print('Dry-run. Re-run with --apply to delete. Coolify refuses while the storage has a backup schedule (`storage backup delete`).');
+    else print(`Dry-run. Re-run with --apply${destroys ? ' --force' : ''} to delete. Coolify refuses while the storage has a backup schedule (\`storage backup delete\`).`);
     return EXIT.ok;
+  }
+  if (destroys && !args.force) {
+    throw new UsageError(`storage delete: Coolify would delete ${row.hostPath ?? 'the mounted path'} on the server with its content. Add --force to confirm. Nothing was sent.`);
   }
   await audited(deps, {
     instanceUrl: ctx.target.instanceUrl, kind: ctx.target.kind, uuid: ctx.target.uuid, action: 'storage.delete',
-    keysAffected: [row.uuid], options: { kind: row.kind, mount: row.mountPath },
+    keysAffected: [row.uuid], options: { kind: row.kind, mount: row.mountPath, ...(args.force ? { force: true } : {}) },
   }, () => withScope('delete', () => ctx.client.deleteStorage(row.uuid)));
   const c = await confirmWith(args, ctx, (after) => !after.some((r) => r.uuid === row.uuid));
   if (args.json) printJson({ ...report, dryRun: false, deleted: row.uuid, ...c });

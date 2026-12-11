@@ -167,6 +167,8 @@ describe('env apply / env diff with flags (CLI)', () => {
     expect(oneJson()).toMatchObject({ dryRun: false, applied: ['API_KEY'], confirmed: true, valueUnverified: ['API_KEY'] });
     expect(stdout()).not.toContain('sk_live_fixture');
     expect(JSON.stringify(audits)).not.toContain('sk_live_fixture');
+    // The audit names the flags written (a lock is permanent), never a value.
+    expect(String(audits.at(-1)?.options?.['flags'])).toMatch(/is_shown_once=true/);
   });
 
   it('text: env diff shows the flag changes per key; apply says what a locked confirmation means', async () => {
@@ -194,6 +196,8 @@ describe('env apply / env diff with flags (CLI)', () => {
     expect(() => parseArgs(['deploy', '--app', 'w', '--runtime-only'])).toThrow(/only applies to env diff, env apply and flag set/);
     expect(() => parseArgs(['env', 'apply', '--runtime-only', '--build-only'])).toThrow(/contradict/);
     expect(parseArgs(['flag', 'set', '--app', 'w', '--set', 'A=1', '--lock']).lock).toBe(true);
+    // A value that looks like a flag is a value, not a flag.
+    expect(parseArgs(['env', 'delete', '--app', 'w', '--key=--lock']).lock).toBeUndefined();
   });
 });
 

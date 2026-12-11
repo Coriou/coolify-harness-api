@@ -53,7 +53,7 @@ Persistent storage (per target; changes take effect on the next deploy)
                                                                  is exit 2)
   storage update *  --app T (--storage UUID | --mount PATH) [--new-mount PATH] [--name N --force]
                     [--preview-suffix true|false]
-  storage delete *  --app T (--storage UUID | --mount PATH)
+  storage delete *  --app T (--storage UUID | --mount PATH) [--force: a directory Coolify deletes]
   storage backup set *    ... --frequency CRON|daily|… [--s3 UUID [--keep-s3 N] [--keep-days-s3 N] [--no-local]]
                           [--keep N] [--keep-days N] [--stop-during-backup] [--disabled] [--backup-timeout SEC]
                           (REPLACES the schedule: omitted settings take Coolify's defaults)

@@ -238,15 +238,15 @@ function normalize(argv: string[]): { words: string[]; flags: string[] } {
 
 function resolveCommand(words: string[]): { command: Command; positionals: string[] } {
   if (words[0] === 'help') return { command: 'help', positionals: [] };
+  // `env-diff`, `env:diff`, `storage-backup set`, `storage backup-set`: the first words may join
+  // theirs with `-` or `:`. The longest command they spell wins; positionals are left as typed.
   let w = words;
-  const first = w[0] ?? '';
-  const split = first.replace(/[-:]/g, ' ');
-  // Own properties only: `constructor` and `toString` are not commands.
-  if (split !== first && Object.hasOwn(COMMANDS, split)) w = [...split.split(' '), ...w.slice(1)];
-  else if (split !== first && w.length > 1) {
-    // `storage-backup set`, `storage:backup set`
-    const joined = `${split} ${w[1]!}`;
-    if (Object.hasOwn(COMMANDS, joined)) w = [...joined.split(' '), ...w.slice(2)];
+  for (let k = Math.min(3, w.length); k >= 1; k -= 1) {
+    const spelled = w.slice(0, k).flatMap((x) => x.split(/[-:]/));
+    if (spelled.length > 1 && spelled.length <= 3 && Object.hasOwn(COMMANDS, spelled.join(' '))) {
+      w = [...spelled, ...w.slice(k)];
+      break;
+    }
   }
   const three = own<Command>(COMMANDS, w.slice(0, 3).join(' '));
   if (three !== undefined && w.length >= 3) return { command: three, positionals: w.slice(3) };
@@ -417,7 +417,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (out.runtimeOnly && out.buildOnly) throw usage('--runtime-only and --build-only contradict each other; pass one (neither = available to both)');
   // A row flag on a command that does not write rows would be silently dropped: a `--lock` the
   // caller believes was applied.
-  const envFlags = (['--runtime-only', '--build-only', '--lock', '--literal', '--multiline'] as const).filter((f) => flags.includes(f));
+  const envFlags = ([['--runtime-only', out.runtimeOnly], ['--build-only', out.buildOnly], ['--lock', out.lock], ['--literal', out.literal], ['--multiline', out.multiline]] as const)
+    .filter(([, on]) => on === true).map(([f]) => f);
   if (envFlags.length > 0 && !['env-diff', 'env-apply', 'flag-set', 'help'].includes(command)) {
     throw usage(`${envFlags.join(', ')} only appl${envFlags.length > 1 ? 'y' : 'ies'} to env diff, env apply and flag set`);
   }
