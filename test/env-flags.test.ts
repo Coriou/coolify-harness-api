@@ -74,9 +74,11 @@ describe('env flags in the plan', () => {
     expect(plan.flagChanges).toEqual([]);
   });
 
-  it('a lock is permanent: asking for is_shown_once false on a locked row changes nothing', () => {
+  it('a lock is permanent: asking for is_shown_once false on a locked row changes nothing, and is not sent', () => {
     const plan = planEnvWrite([locked('S')], { values: { S: 'v' }, flags: { S: { is_shown_once: false } } });
     expect(plan.flagChanges).toEqual([]);
+    // Coolify 4.5 would unlock on `false`: the item keeps the lock, so the plan and the write agree.
+    expect(plan.updates).toEqual([{ key: 'S', value: 'v', is_shown_once: true }]);
   });
 
   it('a row that does not report is_runtime (older Coolify) is not an update for that flag alone', () => {
@@ -121,6 +123,13 @@ describe('confirming a write with flags', () => {
     expect(r.valueUnverified).toBeUndefined();
   });
 
+  it('valueUnverified lists every locked key even when another key fails confirmation', async () => {
+    const plan = planEnvWrite([], { values: { A: 'x', S: 'secret-value' }, flags: { A: RUNTIME_LOCK, S: RUNTIME_LOCK } });
+    const { d } = deps([locked('S', { is_build_time: false, is_runtime: true })]);
+    const r = await applyEnvWrite(plan, d);
+    expect([r.confirmed, r.valueUnverified]).toEqual([false, ['S']]);
+  });
+
   it('no row at all is not confirmed, locked or not', async () => {
     const plan = planEnvWrite([], { values: { S: 'v' }, flags: { S: RUNTIME_LOCK } });
     expect((await applyEnvWrite(plan, deps([]).d)).confirmed).toBe(false);
@@ -162,7 +171,11 @@ describe('env apply / env diff with flags (CLI)', () => {
     const after = [locked('API_KEY', { is_build_time: false, is_runtime: true })];
     const client = { listEnvs: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce(after), upsertEnvs: vi.fn(async () => []) };
     const { deps, audits } = cmd(client, appTarget, { 's.env': 'API_KEY=sk_live_fixture\n' });
-    expect(await envApply(parseArgs(['env', 'apply', '--app', 'w', '--from-file', 's.env', '--runtime-only', '--lock', '--apply', '--json']), deps)).toBe(0);
+    // A new lock cannot be undone: --apply alone is refused before anything is sent.
+    await expect(envApply(parseArgs(['env', 'apply', '--app', 'w', '--from-file', 's.env', '--runtime-only', '--lock', '--apply', '--json']), deps)).rejects.toThrow(/for good.*--force/);
+    expect(client.upsertEnvs).not.toHaveBeenCalled();
+    client.listEnvs.mockReset().mockResolvedValueOnce([]).mockResolvedValueOnce(after);
+    expect(await envApply(parseArgs(['env', 'apply', '--app', 'w', '--from-file', 's.env', '--runtime-only', '--lock', '--apply', '--force', '--json']), deps)).toBe(0);
     expect(client.upsertEnvs).toHaveBeenCalledWith([{ key: 'API_KEY', value: 'sk_live_fixture', ...RUNTIME_LOCK }]);
     expect(oneJson()).toMatchObject({ dryRun: false, applied: ['API_KEY'], confirmed: true, valueUnverified: ['API_KEY'] });
     expect(stdout()).not.toContain('sk_live_fixture');
@@ -175,10 +188,22 @@ describe('env apply / env diff with flags (CLI)', () => {
     const client = { listEnvs: vi.fn(async () => [row('A', '1')]), upsertEnvs: vi.fn() };
     await envDiff(parseArgs(['env', 'diff', '--app', 'w', '--set', 'A=1', '--build-only', '--literal']), cmd(client).deps);
     expect(stdout()).toMatch(/flags: A: literal off→on, runtime on→off/);
+    expect(stdout()).not.toMatch(/PERMANENT/);
     out = [];
     const c2 = { listEnvs: vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([locked('K')]), upsertEnvs: vi.fn(async () => []) };
-    await envApply(parseArgs(['env', 'apply', '--app', 'w', '--set', 'K=v', '--lock', '--apply']), cmd(c2).deps);
+    await envApply(parseArgs(['env', 'apply', '--app', 'w', '--set', 'K=v', '--lock', '--apply', '--force']), cmd(c2).deps);
     expect(stdout()).toMatch(/locked \(value not readable, confirmed by row, lock and flags only\): K/);
+  });
+
+  it('the dry-run of a new lock says it is permanent; re-applying to keys already locked needs no --force', async () => {
+    const fresh = { listEnvs: vi.fn(async () => [row('K', 'v')]), upsertEnvs: vi.fn() };
+    await envDiff(parseArgs(['env', 'diff', '--app', 'w', '--set', 'K=v', '--lock']), cmd(fresh).deps);
+    expect(stdout()).toMatch(/PERMANENT: --lock makes K unreadable for good/);
+    out = [];
+    const done = [locked('K', { is_build_time: false, is_runtime: true })];
+    const again = { listEnvs: vi.fn(async () => done), upsertEnvs: vi.fn(async () => []) };
+    expect(await envApply(parseArgs(['env', 'apply', '--app', 'w', '--set', 'K=v2', '--runtime-only', '--lock', '--apply']), cmd(again).deps)).toBe(0);
+    expect(again.upsertEnvs).toHaveBeenCalledOnce();
   });
 
   it('--runtime-only / --build-only on a service or database: exit 2 before any request', async () => {

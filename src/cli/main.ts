@@ -19,7 +19,7 @@ function reportError(err: unknown, json: boolean, prefix = ''): number {
   if (json) {
     const extra: Record<string, unknown> = {};
     if (err && typeof err === 'object') {
-      for (const k of ['requiredScope', 'serverMessage', 'status', 'fields', 'reason', 'key', 'keys', 'staleFiles', 'deploymentUuid', 'lastStatus', 'issues', 'stored', 'outcomeUnknown']) {
+      for (const k of ['requiredScope', 'serverMessage', 'status', 'fields', 'reason', 'key', 'keys', 'staleFiles', 'deploymentUuid', 'lastStatus', 'issues', 'stored', 'outcomeUnknown', 'storageUuid']) {
         const v = (err as Record<string, unknown>)[k]; // reason: copying the documented, non-secret fields of the typed errors
         if (v !== undefined) extra[k] = v;
       }

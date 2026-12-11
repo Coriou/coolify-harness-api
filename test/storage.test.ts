@@ -221,7 +221,7 @@ describe('storage add', () => {
     expect(await storageAdd(a('storage', 'add', '--mount', '/data', '--json'), deps)).toBe(0);
     expect(mutations(c)).toBe(0);
     expect(audits).toHaveLength(0);
-    expect(oneJson()).toMatchObject({ dryRun: true, action: 'create', storage: { kind: 'volume', mountPath: '/data', name: 'app-1-data' } });
+    expect(oneJson()).toMatchObject({ dryRun: true, action: 'create', storage: null, planned: { kind: 'volume', mountPath: '/data', name: 'app-1-data' } });
     expect(String(oneJson()['note'])).toMatch(/next deploy/);
   });
 
@@ -299,9 +299,22 @@ describe('storage add', () => {
   it('a service needs the sub-resource: --service NAME, resolved to its uuid', async () => {
     const c = storageClient([list(), list([volume('n', '/data', 'sub-db-data', { resource_uuid: 'sub-db' })])]);
     await expect(storageAdd(a('storage', 'add', '--mount', '/data'), cmdDeps(c, svcTarget).deps)).rejects.toThrow(/--service <name> \(web, postgres\)/);
-    expect(await storageAdd(a('storage', 'add', '--mount', '/data', '--service', 'postgres', '--apply', '--json'), cmdDeps(c, svcTarget).deps)).toBe(0);
-    expect(c.createStorage).toHaveBeenCalledWith({ type: 'persistent', name: 'data', mount_path: '/data', resource_uuid: 'sub-db' });
-    expect(oneJson()).toMatchObject({ storage: { name: 'sub-db-data', resourceUuid: 'sub-db' }, confirmed: true });
+    // A volume on a service can never be renamed or deleted again: --apply needs --force.
+    await expect(storageAdd(a('storage', 'add', '--mount', '/data', '--service', 'postgres', '--apply'), cmdDeps(c, svcTarget).deps)).rejects.toThrow(/never rename or delete this volume.*--force/);
+    expect(mutations(c)).toBe(0);
+    out = [];
+    const c2 = storageClient([list(), list([volume('n', '/data', 'sub-db-data', { resource_uuid: 'sub-db' })])]);
+    expect(await storageAdd(a('storage', 'add', '--mount', '/data', '--service', 'postgres', '--apply', '--force', '--json'), cmdDeps(c2, svcTarget).deps)).toBe(0);
+    expect(c2.createStorage).toHaveBeenCalledWith({ type: 'persistent', name: 'data', mount_path: '/data', resource_uuid: 'sub-db' });
+    expect(oneJson()).toMatchObject({ storage: 'new-1', planned: { name: 'sub-db-data', resourceUuid: 'sub-db' }, confirmed: true });
+    expect(JSON.stringify(oneJson()['warnings'])).toMatch(/neither renamed nor deleted/);
+  });
+
+  it('a directory mount on a service needs no --force (Coolify keeps those editable)', async () => {
+    const c = storageClient([list(), list([], [dirMount('new-1', '/up', '/data/coolify/services/svc-1/up', { resource_uuid: 'sub-app' })])]);
+    expect(await storageAdd(a('storage', 'add', '--mount', '/up', '--host-path', 'up', '--service', 'web', '--apply'), cmdDeps(c, svcTarget).deps)).toBe(0);
+    expect(c.createStorage).toHaveBeenCalledOnce();
+    expect(stdout()).toMatch(/inside the resource's own directory.*deletes it on the server/);
   });
 
   it('a failed create is audited as a failure and thrown', async () => {
@@ -338,6 +351,10 @@ describe('storage update', () => {
 
   it('renaming a volume mounts a new, empty one: refused without --force', async () => {
     const c = storageClient([rows()]);
+    // The dry-run is a preview: it shows the rename and says --force will be needed.
+    expect(await storageUpdate(a('storage', 'update', '--mount', '/data', '--name', 'data2'), cmdDeps(c).deps)).toBe(0);
+    expect(stdout()).toMatch(/EMPTY|new, empty Docker volume/);
+    expect(stdout()).toMatch(/--apply --force/);
     await expect(storageUpdate(a('storage', 'update', '--mount', '/data', '--name', 'data2', '--apply'), cmdDeps(c).deps)).rejects.toThrow(/EMPTY volume/);
     expect(mutations(c)).toBe(0);
     const c2 = storageClient([rows(), list([volume('v1', '/data', 'app-1-data2')])]);
@@ -360,6 +377,12 @@ describe('storage update', () => {
     expect(c.updateStorage).toHaveBeenCalledWith({ uuid: 'v1', type: 'persistent', is_preview_suffix_enabled: false });
   });
 
+  it('a directory mount of a service or compose app stays editable (Coolify only locks volumes)', async () => {
+    const c = storageClient([list([], [dirMount('f1', '/up', '/srv/up', { resource_uuid: 'sub-app' })]), list([], [dirMount('f1', '/up2', '/srv/up', { resource_uuid: 'sub-app' })])]);
+    expect(await storageUpdate(a('storage', 'update', '--storage', 'f1', '--new-mount', '/up2', '--apply'), cmdDeps(c, svcTarget).deps)).toBe(0);
+    expect(c.updateStorage).toHaveBeenCalledWith({ uuid: 'f1', type: 'file', mount_path: '/up2' });
+  });
+
   it('needs something to change and a storage that exists', async () => {
     const c = storageClient([rows()]);
     await expect(storageUpdate(a('storage', 'update', '--mount', '/data'), cmdDeps(c).deps)).rejects.toThrow(/nothing to change/);
@@ -379,7 +402,7 @@ describe('storage delete', () => {
     out = [];
     expect(await storageDelete(a('storage', 'delete', '--mount', '/data', '--apply', '--json'), deps)).toBe(0);
     expect(c.deleteStorage).toHaveBeenCalledWith('v1');
-    expect(oneJson()).toMatchObject({ dryRun: false, deleted: 'v1', confirmed: true });
+    expect(oneJson()).toMatchObject({ dryRun: false, storage: 'v1', deleted: 'v1', confirmed: true });
     expect(audits[0]).toMatchObject({ action: 'storage.delete', keysAffected: ['v1'] });
   });
 
@@ -395,6 +418,14 @@ describe('storage delete', () => {
     expect(await storageDelete(a('storage', 'delete', '--storage', 'f1', '--apply', '--force'), deps)).toBe(0);
     expect(c.deleteStorage).toHaveBeenCalledWith('f1');
     expect(audits[0]).toMatchObject({ options: { force: true } });
+  });
+
+  it('a path that only looks outside the resource directory (// or ., ..) still needs --force', async () => {
+    for (const p of ['/data/coolify/applications//app-1/up', '/data/coolify/applications/app-1/./up', '/srv/../data/coolify/applications/app-1/up']) {
+      const c = storageClient([list([], [dirMount('f1', '/up', p)])]);
+      await expect(storageDelete(a('storage', 'delete', '--storage', 'f1', '--apply'), cmdDeps(c).deps)).rejects.toThrow(/Add --force/);
+      expect(mutations(c)).toBe(0);
+    }
   });
 
   it('a directory outside the resource directory is left alone: no --force needed', async () => {
@@ -428,6 +459,7 @@ describe('storage backup', () => {
       retention_amount_locally: 7, retention_days_locally: 0, retention_amount_s3: 7, retention_days_s3: 0,
     });
     expect(JSON.stringify(doc['notes'])).toMatch(/REPLACES/);
+    expect(JSON.stringify(doc['notes'])).toMatch(/retention_max_storage_\*.*S3 storages/);
   });
 
   it('set --apply: PUTs the schedule, audits, and confirms from Coolify\'s answer', async () => {
@@ -439,6 +471,12 @@ describe('storage backup', () => {
     }));
     expect(oneJson()).toMatchObject({ dryRun: false, backup: 'bk-1', created: true, confirmed: true });
     expect(audits[0]).toMatchObject({ action: 'storage.backup.set', keysAffected: ['v1'], options: { frequency: 'daily', s3: true } });
+  });
+
+  it('set: replacing an existing schedule says so', async () => {
+    const c = storageClient([rows()], { setStorageBackup: vi.fn(async (_u: string, s: Record<string, unknown>) => ({ uuid: 'bk-1', message: 'Storage backup schedule updated.', ...s })) });
+    expect(await storageBackupSet(a('storage', 'backup', 'set', '--mount', '/data', '--frequency', 'daily', '--apply'), cmdDeps(c).deps)).toBe(0);
+    expect(stdout()).toMatch(/already had a schedule: it was replaced/);
   });
 
   it('set: refuses a bad frequency, --no-local without --s3, and a file mount', async () => {
@@ -475,6 +513,7 @@ describe('storage backup', () => {
   it('run: dry-run, then queues with write+deploy; no schedule says to set one', async () => {
     const c = storageClient([rows()]);
     expect(await storageBackupRun(a('storage', 'backup', 'run', '--mount', '/data'), cmdDeps(c).deps)).toBe(0);
+    expect(stdout()).toMatch(/containers stop while it runs/);
     expect(mutations(c)).toBe(0);
     out = [];
     const { deps, audits } = cmdDeps(c);
@@ -504,6 +543,36 @@ describe('storage command line', () => {
     expect(parseArgs(['storage', 'backup:run', '--app', 'w']).command).toBe('storage-backup-run');
     expect(() => parseArgs(['storage', 'backup', '--app', 'w'])).toThrow(/storage backup get`, `storage backup set/);
   });
+  it('a storage flag on a command that does not read it is refused, not silently ignored', () => {
+    expect(() => parseArgs(['deploy', '--app', 'w', '--keep', '3'])).toThrow(/--keep only applies to storage backup set/);
+    expect(() => parseArgs(['storage', 'add', '--app', 'w', '--mount', '/x', '--preview-suffix', 'false'])).toThrow(/--preview-suffix only applies to storage update/);
+    expect(() => parseArgs(['storage', 'list', '--app', 'w', '--mount', '/x'])).toThrow(/--mount only applies/);
+    expect(parseArgs(['help', 'storage', '--keep', '3']).command).toBe('help');
+  });
+
+  it('a conflict reaches agents with its code and the uuid in the way (--json error document)', async () => {
+    const { main } = await import('../src/cli/main.js');
+    const config = fileURLToPath(new URL('./fixtures/config/basic.config.ts', import.meta.url));
+    const saved = process.env['COOLIFY_PROD_TOKEN'];
+    process.env['COOLIFY_PROD_TOKEN'] = 'fake-token';
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ persistent_storages: [volume('v9', '/data', 'abc-uuid-other')], file_storages: [] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const errs: string[] = [];
+    const realErr = process.stderr.write.bind(process.stderr);
+    process.stderr.write = ((c: string | Uint8Array) => { errs.push(String(c)); return true; }) as typeof process.stderr.write;
+    try {
+      expect(await main(['storage', 'add', '--app', 'my-api', '--mount', '/data', '--name', 'data', '--apply', '--json', '--config', config])).toBe(2);
+      expect(JSON.parse(errs.join(''))).toMatchObject({ error: { code: 'STORAGE_CONFLICT', exitCode: 2, storageUuid: 'v9' } });
+      // Only reads were made: the conflict was found before any write.
+      expect(fetchMock.mock.calls.map((c) => ((c as unknown[])[1] as RequestInit | undefined)?.method ?? 'GET')).toEqual(fetchMock.mock.calls.map(() => 'GET'));
+    } finally {
+      process.stderr.write = realErr;
+      vi.unstubAllGlobals();
+      if (saved === undefined) delete process.env['COOLIFY_PROD_TOKEN'];
+      else process.env['COOLIFY_PROD_TOKEN'] = saved;
+    }
+  });
+
   it('parses the storage and schedule flags', () => {
     const p = parseArgs(['storage', 'backup', 'set', '--app', 'w', '--mount', '/data', '--frequency', '0 3 * * *', '--keep', '3', '--backup-timeout', '600', '--disabled']);
     expect([p.mount, p.frequency, p.keep, p.backupTimeout, p.disabled]).toEqual(['/data', '0 3 * * *', 3, 600, true]);

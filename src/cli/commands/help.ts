@@ -23,7 +23,7 @@ Env (per target; production rows unless --preview, applications only)
   env delete *    --app T --key K [--key K2]... [--preview] [--force]
   flag set *      --app T --set K=V [--redeploy [--wait]]         (env apply; --redeploy deploys, only with --apply)
   ROW FLAGS, for every key of the call (none = new rows get Coolify's defaults, updated rows keep theirs):
-    --runtime-only | --build-only   (applications)   --lock (shown once: never readable again, permanent)
+    --runtime-only | --build-only   (applications)   --lock (never readable again, permanent: --apply needs --force)
     --literal   --multiline
   A locked value cannot be read back: apply confirms its row, lock and flags (JSON: valueUnverified).
 
@@ -51,14 +51,17 @@ Persistent storage (per target; changes take effect on the next deploy)
                                                                  (volume by default, named after PATH; idempotent:
                                                                  the same storage is a no-op, another one at PATH
                                                                  is exit 2)
-  storage update *  --app T (--storage UUID | --mount PATH) [--new-mount PATH] [--name N --force]
-                    [--preview-suffix true|false]
-  storage delete *  --app T (--storage UUID | --mount PATH) [--force: a directory Coolify deletes]
-  storage backup set *    ... --frequency CRON|daily|… [--s3 UUID [--keep-s3 N] [--keep-days-s3 N] [--no-local]]
-                          [--keep N] [--keep-days N] [--stop-during-backup] [--disabled] [--backup-timeout SEC]
+                                                                 (--force: a volume on a service or compose app)
+  storage update *  --app T STORAGE [--new-mount PATH] [--name N] [--preview-suffix true|false]
+                                                                 (--force to rename a volume: new, empty volume)
+  storage delete *  --app T STORAGE                              (--force for a directory Coolify deletes)
+  storage backup set *    --app T STORAGE --frequency CRON|daily|… [--keep N] [--keep-days N]
+                          [--s3 UUID [--keep-s3 N] [--keep-days-s3 N] [--no-local]]
+                          [--stop-during-backup] [--disabled] [--backup-timeout SEC]
                           (REPLACES the schedule: omitted settings take Coolify's defaults)
-  storage backup delete * ... --force                            (also deletes every archive, local and S3)
-  storage backup run *    ...                                    (queues a backup; no API reports its result)
+  storage backup delete * --app T STORAGE [--apply --force]      (also deletes every archive, local and S3)
+  storage backup run *    --app T STORAGE                        (queues a backup; no API reports its result)
+  STORAGE = --storage UUID | --mount PATH [--service SUB]        (SUB: a service's sub-resource, name or uuid)
 
 Instance, servers, proxy
   instance info   (--instance I | --app T)           Coolify version + health; alias: version
