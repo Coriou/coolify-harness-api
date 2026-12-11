@@ -2,7 +2,7 @@
 
 > **Historical (2026-07, harness 0.2.0).** Superseded by
 > [`coolify-api-coverage.md`](coolify-api-coverage.md), which tracks the current pinned contract
-> (Coolify 4.7.5). Points below that no longer hold: lifecycle endpoints are POST-only (GET answers
+> (Coolify 4.7.10). Points below that no longer hold: lifecycle endpoints are POST-only (GET answers
 > "This endpoint has changed to a POST request"); services DO have logs
 > (`GET /services/{uuid}/logs?sub_service_name=`); `GET /deployments/applications/{uuid}` returns
 > `{ count, deployments }`; many response fields are `null`, not absent; every `DELETE` route

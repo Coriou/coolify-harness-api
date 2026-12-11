@@ -8,7 +8,8 @@
 **An agent control plane for [Coolify](https://coolify.io).** A small CLI and typed TypeScript
 library that lets an AI agent (Claude Code, Cursor, Codex, …) or a human operate the apps you host
 on Coolify from inside the project directory: deploy and wait, read status and logs, manage env
-vars, edit service composes, the proxy (Traefik) and databases.
+vars (with their build/runtime/locked flags), persistent storage and its backups, edit service
+composes, the proxy (Traefik) and databases.
 
 - **Safe by default.** Every command that changes Coolify is a dry-run until you add `--apply`.
   `deploy` is the one exception: running it *is* the explicit step (preview it with `--dry-run`).
@@ -29,7 +30,8 @@ or zod 4.
 
 | coolify-harness | Coolify verified live | Tested range | Notes |
 |---|---|---|---|
-| **0.5.0** | 4.7.5 | 4.5.0 – 4.7.5 | `env delete` needs the `delete` token ability on Coolify ≥ 4.7 |
+| **0.6.0** | 4.7.10 | 4.5.0 – 4.7.10 | adds `storage …` and env row flags (`--runtime-only`, `--lock`, …) |
+| 0.5.0 | 4.7.5 | 4.5.0 – 4.7.5 | `env delete` needs the `delete` token ability on Coolify ≥ 4.7 |
 | 0.4.1 | 4.7.5 (env commands) | 4.5.0 | fixes env rows with `value: null` (Coolify 4.7) |
 | 0.4.0 | 4.5.0 | 4.5.0 | env commands fail on Coolify 4.7 when a variable is blank in the compose file |
 | 0.3.0 | — | 4.1 – 4.3.15 | `status` and `deploy --wait` fail from Coolify 4.3.16 |
@@ -45,22 +47,22 @@ not a failure; it tells you where to look first if a command reports a contract 
 coolify-harness is distributed from GitHub only: it is not on a package registry. Pin a tag:
 
 ```bash
-pnpm add -D coolify-harness@github:Coriou/coolify-harness-api#v0.5.0
+pnpm add -D coolify-harness@github:Coriou/coolify-harness-api#v0.6.0
 ```
 
 ```bash
-bun add -d coolify-harness@github:Coriou/coolify-harness-api#v0.5.0
+bun add -d coolify-harness@github:Coriou/coolify-harness-api#v0.6.0
 ```
 
 Or install the tarball attached to each [GitHub release](https://github.com/Coriou/coolify-harness-api/releases).
 Same content, and the machine needs no git (a CI image, a Docker build):
 
 ```bash
-pnpm add -D https://github.com/Coriou/coolify-harness-api/releases/download/v0.5.0/coolify-harness-0.5.0.tgz
+pnpm add -D https://github.com/Coriou/coolify-harness-api/releases/download/v0.6.0/coolify-harness-0.6.0.tgz
 ```
 
 ```bash
-bun add -d https://github.com/Coriou/coolify-harness-api/releases/download/v0.5.0/coolify-harness-0.5.0.tgz
+bun add -d https://github.com/Coriou/coolify-harness-api/releases/download/v0.6.0/coolify-harness-0.6.0.tgz
 ```
 
 Needs **Node.js ≥ 24** (or Bun). Both forms ship the built `dist/`, so the install runs no build
@@ -258,8 +260,8 @@ The parser accepts `--flag=value`, `env-diff` / `env:diff` spellings and flags b
 
 ```bash
 coolify-harness env list   --app my-app [--json]
-coolify-harness env diff   --app my-app [--from-file .env] [--set KEY=VALUE]... [--preview] [--fail-on-changes] [--fail-on-drift]
-coolify-harness env apply  --app my-app [--from-file .env] [--set KEY=VALUE]... [--preview] [--apply]
+coolify-harness env diff   --app my-app [--from-file .env] [--set KEY=VALUE]... [--preview] [ROW FLAGS] [--fail-on-changes] [--fail-on-drift]
+coolify-harness env apply  --app my-app [--from-file .env] [--set KEY=VALUE]... [--preview] [ROW FLAGS] [--apply]
 coolify-harness env delete --app my-app --key OLD_KEY [--key OTHER]... [--preview] [--force] [--apply]
 coolify-harness flag set   --app my-app --set KEY=VALUE [--apply] [--redeploy [--wait]]
 ```
@@ -283,6 +285,37 @@ coolify-harness flag set   --app my-app --set KEY=VALUE [--apply] [--redeploy [-
   anything else is refused (exit 2) before a request is sent.
 - `env diff` / `apply` need `read:sensitive`; without it Coolify withholds values and the harness
   stops (exit 5) instead of planning against blanks.
+
+**Row flags** (`env diff`, `env apply`, `flag set`) apply to **every key of the call**, from
+`--from-file` and `--set` alike. Without any of them nothing changes from 0.5: a new row gets
+Coolify's defaults (available at build time and at runtime, not literal, not multiline, not
+locked) and an updated row keeps the flags it has.
+
+| Flag | Coolify field | Notes |
+|---|---|---|
+| `--runtime-only` | `is_runtime: true`, `is_buildtime: false` | Applications only (exit 2 on a service or database: they have no build step and Coolify drops these fields). The value never reaches the build. |
+| `--build-only` | `is_runtime: false`, `is_buildtime: true` | Applications only. Contradicts `--runtime-only` (exit 2). |
+| `--lock` | `is_shown_once: true` | Coolify never returns the value again, to anyone, and **the lock is permanent**: no API unlocks it. A new value can still replace a locked one. |
+| `--literal` | `is_literal: true` | `$OTHER` inside the value is not expanded. |
+| `--multiline` | `is_multiline: true` | |
+
+- A key whose value already matches but whose flags differ is an **update**; the plan lists the
+  flag changes (`flags: KEY: runtime on→off` in text, `flagChanges` in JSON).
+- **Confirming a locked value.** Coolify never returns it, so it cannot be compared: a locked key
+  counts as confirmed when its row exists in the written scope, is locked, and holds every flag
+  the write set. The key is listed in `valueUnverified` (JSON) and on a `locked (value not
+  readable …)` line, so you know its value was not checked. A locked key is rewritten on every
+  `env apply`, with a warning (the same value: harmless).
+- On an application, creating a production row also makes Coolify create its preview twin, with
+  the same value and flags (locked too).
+- These flags are refused (exit 2) on any other command, where they would be silently ignored.
+
+```bash
+# runtime-only, locked secrets for an application, from a file
+coolify-harness env diff  --app my-app --from-file .env.secrets --runtime-only --lock
+coolify-harness env apply --app my-app --from-file .env.secrets --runtime-only --lock --apply --json
+coolify-harness deploy    --app my-app --wait          # env changes are inert until a deploy
+```
 
 ### Deploy
 
@@ -376,11 +409,67 @@ coolify-harness database backup  --instance prod --database UUID [--backup UUID]
 `env …`, `deploy` / `--restart` and `logs` also work on `database` targets. Databases inside a
 service (a template's postgres) use other endpoints and are not covered yet.
 
+### Persistent storage
+
+```bash
+coolify-harness storage list   --app my-app [--json]
+coolify-harness storage add    --app my-app --mount /data [--name data] [--apply]          # Docker volume
+coolify-harness storage add    --app my-app --mount /uploads --host-path /srv/uploads [--apply]  # bind mount
+coolify-harness storage update --app my-app (--mount /data | --storage UUID) [--new-mount /var/data] [--name new --force] [--preview-suffix true|false] [--apply]
+coolify-harness storage delete --app my-app (--mount /data | --storage UUID) [--apply [--force]]
+coolify-harness storage backup set    --app my-app --mount /data --frequency '0 3 * * *' [--keep 7] [--keep-days N] [--s3 S3_UUID [--keep-s3 N] [--keep-days-s3 N] [--no-local]] [--stop-during-backup] [--disabled] [--backup-timeout SEC] [--apply]
+coolify-harness storage backup delete --app my-app --mount /data [--apply --force]
+coolify-harness storage backup run    --app my-app --mount /data [--apply]
+```
+
+Works on applications, services and standalone databases.
+
+- **Every storage change takes effect on the next deploy.** Coolify restarts nothing:
+  `storage add --apply`, then `deploy --app my-app`.
+- `storage list` shows the kind (`volume`, `bind`, `file`, `host-file`), the container path, the
+  Docker volume name or host path, and the uuid. A file mount's content is never printed (only its
+  length): it may hold secrets.
+- `storage add` without `--host-path` adds a **Docker volume** named after the mount path
+  (`/data` → `data`; `--name` to choose). Coolify stores it as `<resource uuid>-<name>`, which the
+  plan shows. With `--host-path` it adds a **bind mount** of that host directory (a relative path
+  is inside the resource's directory on the server, `/data/coolify/<applications|services|databases>/<uuid>`;
+  a path outside it needs the `deploy` ability). File mounts with content are not offered.
+- **Idempotent.** `storage add` reads the storages first. The same storage already at that path is
+  a no-op (exit 0, `"action": "none"`); a different one is a conflict (exit 2, `STORAGE_CONFLICT`,
+  nothing sent) — Coolify itself would happily create a second mount at the same path.
+- A service storage belongs to one of its sub-resources: `--service <name>` (as in `logs`), or the
+  only one there is. A service's storages, and those of a docker-compose application, come from
+  its compose file: Coolify refuses to move, rename or delete them (the harness says so first);
+  only `--preview-suffix` can change.
+- `storage update --name` renames the Docker volume the mount points at. The data does **not**
+  move: after the next deploy the container sees a new, empty volume, and the old one stays on the
+  server. It needs `--force`.
+- `storage delete`: a volume's Docker volume and data stay on the server; a directory mount inside
+  the resource's directory is **deleted on the server** with its content, so `--apply` needs
+  `--force` for one (a directory outside it is left alone). Coolify refuses while the storage has
+  a backup schedule.
+
+**Storage backups** (volumes and directory mounts; Coolify 4.5+):
+
+- `storage backup set` **replaces** the storage's schedule. Coolify writes every setting on each
+  call and has **no API to read a schedule back**, so the flags describe the whole schedule:
+  anything not given takes Coolify's default (enabled, local only, keep 7, no age limit). The
+  dry-run prints exactly what will be sent; Coolify's answer (the stored schedule) is the
+  confirmation. `--frequency` is a 5-field cron expression or `every_minute`, `hourly`, `daily`,
+  `weekly`, `monthly`, `yearly` (also `@daily`…). Archives are kept on
+  the server, and on an S3 storage of the team with `--s3 <uuid>` (`--no-local`: S3 only).
+  `--stop-during-backup` stops the containers while it runs (needs `deploy`).
+- `storage backup delete` deletes the schedule **and every archive it made, on the server and on
+  S3**. `--apply` needs `--force`. No schedule is "nothing to delete" (exit 0).
+- `storage backup run` queues a backup now. Nothing in the API reports how it went: check the
+  dashboard. `storage backup get` does not exist for the same reason (exit 2, see below).
+
 ### What the Coolify API cannot do
 
-Coolify (checked up to 4.7.5) has **no API** to update Coolify itself, install server package
-updates, or reboot a server. `instance upgrade`, `server patch` and `server reboot` exist only to
-say so (exit 2) and point to the dashboard page. The harness will not SSH into servers or write
+Coolify (checked up to 4.7.10) has **no API** to update Coolify itself, install server package
+updates, reboot a server, or read a storage backup schedule or its runs. `instance upgrade`,
+`server patch`, `server reboot` and `storage backup get` exist only to say so (exit 2) and point
+to the dashboard page. The harness will not SSH into servers or write
 Coolify's database to fake them. There is also no API to wait for a deployment (the harness polls)
 or to read one without its build log (`--no-logs` only trims the output).
 
@@ -427,6 +516,10 @@ the CLI through Bun or `tsx`.
 | `proxy restart` | `read` + `deploy` |
 | `database set` | `read` + `write` (+ `deploy` when `--public` changes) |
 | `database backup` | `read` + `write` + `deploy` |
+| `storage list` | `read` (`read:sensitive` for a file mount's content length) |
+| `storage add`, `storage update`, `storage backup set` | `read` + `write` (+ `deploy` for a bind mount outside the resource's directory, or `--stop-during-backup`; an S3 storage new to the schedule needs a team admin/owner) |
+| `storage delete`, `storage backup delete` | `read` + `delete` (Coolify ≥ 4.7; `write` on older versions) |
+| `storage backup run` | `read` + `write` + `deploy` |
 | `catalog gen` / `catalog check`, `help`, `--version` | none (local) |
 
 `read:sensitive` only works when the token's user is an admin or owner of the team. A token
@@ -483,9 +576,10 @@ Set `COOLIFY_HARNESS_DEBUG=1` to print a stack trace with an error (text mode on
   writes are retried with backoff. Every attempt has a 30 s timeout. A mutation Coolify accepted
   is never reported as failed because its acknowledgement or the confirmation read went wrong,
   and one that may have been carried out is never reported as "nothing happened".
-- **Skipped deploys.** Coolify answers "already queued for this commit" without a deployment id;
-  `deploy --wait` then reports on the production deployment in progress instead of returning at
-  once.
+- **Skipped deploys.** Coolify answers "already queued for this commit" — without a deployment id
+  up to 4.7.5 (the harness then finds the production deployment in progress), with the id of the
+  deployment it skipped for from 4.7.10 (followed directly). `deploy --wait` reports on that
+  deployment instead of returning at once.
 - **A full queue answers "queued".** `POST …/start` returns a deployment id that was never
   created when the server's queue is full; the harness checks.
 - **Preview builds in the deployment list.** A pull-request preview is not the state of the
@@ -499,6 +593,12 @@ Set `COOLIFY_HARNESS_DEBUG=1` to print a stack trace with an error (text mode on
   when a port change needs an off/on cycle.
 - **A 2xx that is not JSON** (a login or maintenance page in front of Coolify) is not treated as
   an acknowledgement.
+- **Duplicate mounts.** Coolify creates a second storage at a mount path already in use;
+  `storage add` checks first.
+- **Storage changes need a deploy**, and renaming a volume mounts a new, empty one.
+- **Backup schedules cannot be read back**, a schedule PUT resets every setting it omits, and
+  deleting a schedule deletes its archives: the harness prints the whole schedule, and asks for
+  `--force` to delete.
 
 ## Library
 
@@ -513,9 +613,14 @@ await client.restart({ latest: true });            // services: pull images
 const logs = await client.getRuntimeLogs(100, { service: 'umami' });
 
 const inst = client.instance();                    // or new CoolifyInstanceClient({ instanceUrl, token }, deps)
-await inst.getVersion();                           // '4.7.5'
+await inst.getVersion();                           // '4.7.10'
 await inst.updateDatabase(dbUuid, { is_public: false });
 ```
+
+Storage: `client.listStorages()`, `createStorage()`, `updateStorage()`, `deleteStorage()`,
+`setStorageBackup()`, `deleteStorageBackup()`, `runStorageBackup()`; `storageRows()` projects a
+list into printable rows (no file content). `planEnvWrite(current, { values, flags: { KEY: { is_runtime: true, is_buildtime: false, is_shown_once: true } } })`
+plans flags; `applyEnvWrite` returns `valueUnverified` for locked keys.
 
 `planEnvWrite` / `applyEnvWrite` (the env planner and writer), `waitForDeployment`, the compose
 helpers, the catalog functions and every typed error are exported from the package root. Errors
