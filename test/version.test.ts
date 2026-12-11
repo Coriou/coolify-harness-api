@@ -42,7 +42,8 @@ describe('Coolify compatibility', () => {
     expect(coolifyCompatibility(TESTED_COOLIFY.min)).toBe('tested');
     expect(coolifyCompatibility(TESTED_COOLIFY.max)).toBe('tested');
     expect(coolifyCompatibility('4.6.0')).toBe('tested');
-    expect(coolifyCompatibility('4.7.6')).toBe('newer');
+    expect(coolifyCompatibility('4.7.6')).toBe('tested');
+    expect(coolifyCompatibility('4.7.11')).toBe('newer');
     expect(coolifyCompatibility('5.0.0')).toBe('newer');
     expect(coolifyCompatibility('4.4.7')).toBe('older');
     expect(coolifyCompatibility('<html>login</html>')).toBe('unknown');
@@ -50,7 +51,7 @@ describe('Coolify compatibility', () => {
 
   it('warns only outside the range, and says what to do', () => {
     expect(compatibilityWarning(TESTED_COOLIFY.max)).toBeUndefined();
-    expect(compatibilityWarning('4.8.0')).toMatch(/newer than the range .* tested against \(4\.5\.0–4\.7\.5\).*newer coolify-harness release/);
+    expect(compatibilityWarning('4.8.0')).toMatch(/newer than the range .* tested against \(4\.5\.0–4\.7\.10\).*newer coolify-harness release/);
     expect(compatibilityWarning('4.3.16')).toMatch(/older than the range/);
     expect(compatibilityWarning('x'.repeat(500))!.length).toBeLessThan(200);
   });
@@ -71,6 +72,9 @@ describe('public surface', () => {
       // 0.5.0
       'TESTED_COOLIFY', 'HARNESS_VERSION', 'coolifyCompatibility', 'compatibilityWarning', 'compareVersions', 'CoolifyNetworkError', 'UsageError',
       'InvalidInputError', 'isLockedRow', 'findConfigFile', 'redactCommandLine', 'redactUrlCredentials',
+      // 0.6.0
+      'StorageConflictError', 'storageRows', 'normalizeMountPath', 'mountPathProblem', 'hostPathProblem', 'defaultVolumeName',
+      'fullVolumeName', 'rowsAtMount', 'isBackupable',
     ]) {
       expect(names, n).toContain(n);
     }
