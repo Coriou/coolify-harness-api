@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CoolifyContractError, InvalidInputError } from '../errors/index.js';
+import { VOLUME_NAME_RE } from './storage.js';
 /**
  * Env-var item as returned by Coolify's READ endpoints (list/get envs).
  *
@@ -240,6 +241,106 @@ export const BackupConfigSchema = z.looseObject({
 });
 export const BackupConfigListSchema = z.array(BackupConfigSchema);
 export const BackupExecutionsResponseSchema = z.looseObject({ executions: z.array(BackupExecutionSchema) });
+/**
+ * A Docker volume mount (`LocalPersistentVolume`) from `GET /{applications|services|databases}/{uuid}/storages`.
+ * `name` is the full Docker volume name (`<resource uuid>-<name>` when it was created through the
+ * API). `host_path` is set for a bind mount declared in a docker-compose. A service lists the
+ * volumes of all its sub-resources, each with `resource_uuid` / `resource_type`. Checked on 4.7.10.
+ */
+export const PersistentStorageSchema = z.looseObject({
+    uuid: z.string(),
+    name: z.string(),
+    mount_path: z.string(),
+    host_path: z.string().nullish(),
+    is_preview_suffix_enabled: z.boolean().nullish(),
+    resource_uuid: z.string().nullish(),
+    resource_type: z.string().nullish(),
+    created_at: z.string().nullish(),
+    updated_at: z.string().nullish(),
+});
+/**
+ * A file or directory mount (`LocalFileVolume`). `content` is the file's content (only for a
+ * read:sensitive token) and may hold secrets; rows also embed the whole `resource` (application,
+ * server, settings). Neither is ever printed: commands project the fields below.
+ */
+export const FileStorageSchema = z.looseObject({
+    uuid: z.string(),
+    mount_path: z.string(),
+    fs_path: z.string().nullish(),
+    content: z.string().nullish(),
+    is_directory: z.boolean().nullish(),
+    is_host_file: z.boolean().nullish(),
+    is_based_on_git: z.boolean().nullish(),
+    is_preview_suffix_enabled: z.boolean().nullish(),
+    resource_uuid: z.string().nullish(),
+    resource_type: z.string().nullish(),
+    created_at: z.string().nullish(),
+    updated_at: z.string().nullish(),
+});
+export const StorageListSchema = z.looseObject({
+    persistent_storages: z.array(PersistentStorageSchema),
+    file_storages: z.array(FileStorageSchema),
+});
+/**
+ * `POST …/storages`. A Docker volume is `type: persistent` with a `name`; a bind mount of a host
+ * directory is `type: file` with `is_directory: true` and `fs_path`. `resource_uuid` (the
+ * sub-application or sub-database) is required for services and refused elsewhere. File mounts
+ * with `content` are not offered by the harness (the content is a document that may hold secrets).
+ */
+export const StorageCreateSchema = z.strictObject({
+    type: z.enum(['persistent', 'file']),
+    name: z.string().regex(VOLUME_NAME_RE).optional(),
+    mount_path: z.string().min(1),
+    is_directory: z.boolean().optional(),
+    fs_path: z.string().min(1).optional(),
+    resource_uuid: z.string().min(1).optional(),
+});
+/** `PATCH …/storages`: the storage is named by `uuid` and its `type`; only these fields can change. */
+export const StorageUpdateSchema = z.strictObject({
+    uuid: z.string().min(1),
+    type: z.enum(['persistent', 'file']),
+    name: z.string().regex(VOLUME_NAME_RE).optional(),
+    mount_path: z.string().min(1).optional(),
+    is_preview_suffix_enabled: z.boolean().optional(),
+});
+/**
+ * `PUT …/storages/{storage_uuid}/backups`. A REPLACEMENT: Coolify writes every column on each
+ * call, so a field left out takes its default (enabled, local only, keep 7) rather than keeping
+ * its current value — and no endpoint reads the current schedule back.
+ */
+export const VolumeBackupScheduleSchema = z.strictObject({
+    frequency: z.string().min(1).max(255),
+    enabled: z.boolean().optional(),
+    save_s3: z.boolean().optional(),
+    disable_local_backup: z.boolean().optional(),
+    stop_during_backup: z.boolean().optional(),
+    s3_storage_uuid: z.string().min(1).optional(),
+    retention_amount_locally: z.number().int().min(0).max(10000).optional(),
+    retention_days_locally: z.number().int().min(0).optional(),
+    retention_amount_s3: z.number().int().min(0).max(10000).optional(),
+    retention_days_s3: z.number().int().min(0).optional(),
+    timeout: z.number().int().min(60).max(36000).optional(),
+});
+/** Answer of the backup-schedule PUT (201 created / 200 updated): the stored schedule. */
+export const VolumeBackupScheduleResponseSchema = z.looseObject({
+    uuid: z.string(),
+    message: z.string().nullish(),
+    storage_uuid: z.string().nullish(),
+    storage_type: z.string().nullish(),
+    frequency: z.string().nullish(),
+    enabled: z.boolean().nullish(),
+    save_s3: z.boolean().nullish(),
+    disable_local_backup: z.boolean().nullish(),
+    stop_during_backup: z.boolean().nullish(),
+    s3_storage_uuid: z.string().nullish(),
+    retention_amount_locally: z.number().nullish(),
+    retention_days_locally: z.number().nullish(),
+    retention_amount_s3: z.number().nullish(),
+    retention_days_s3: z.number().nullish(),
+    timeout: z.number().nullish(),
+});
+/** `POST …/backups/run`: `{ message: 'Storage backup queued.', uuid }` (the schedule's uuid). */
+export const VolumeBackupRunSchema = z.looseObject({ message: z.string(), uuid: z.string().nullish() });
 export const RuntimeLogsResponseSchema = z.looseObject({
     logs: z.string().optional(),
 });

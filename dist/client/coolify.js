@@ -1,7 +1,7 @@
 import { CoolifyApi, ackAfterWrite, documentSecrets, rawMessage, withQuery } from './base.js';
 import { CoolifyInstanceClient } from './instance.js';
 import { loadSchemas } from './lazy-schemas.js';
-import { CoolifyFeatureNotSupportedError } from '../errors/index.js';
+import { CoolifyFeatureNotSupportedError, InvalidInputError } from '../errors/index.js';
 import { waitForDeployment } from './wait.js';
 import { toBase64 } from './compose.js';
 /**
@@ -76,6 +76,88 @@ export class CoolifyClient {
             const s = await loadSchemas();
             return s.parseOrContractError(s.MessageAckSchema, res.body, 'deleteEnv');
         }, () => ({ message: rawMessage(res.body) }));
+    }
+    /**
+     * Volumes and file/directory mounts of the target (`GET …/storages`). A service returns those of
+     * every sub-resource, tagged with `resource_uuid`. Rows may carry a file's `content` and the
+     * embedded resource: project them (see `storageRows`) before printing.
+     */
+    async listStorages() {
+        const res = await this.api.request(`${this.base()}/storages`, 'GET');
+        const s = await loadSchemas();
+        return s.parseOrContractError(s.StorageListSchema, res.body, 'listStorages');
+    }
+    /**
+     * Add a volume or a directory bind mount (`POST …/storages`). Not idempotent: Coolify happily
+     * creates a second row for the same mount path, so callers check `listStorages()` first. Takes
+     * effect on the next deploy. A bind mount outside the resource's directory needs `deploy` too.
+     */
+    async createStorage(req) {
+        const s = await loadSchemas();
+        const body = s.parseInput(s.StorageCreateSchema, req, 'storage');
+        if ((body.resource_uuid !== undefined) !== (this.target.kind === 'service')) {
+            throw new CoolifyFeatureNotSupportedError(this.target.kind === 'service'
+                ? 'A service storage belongs to one of its sub-resources: pass its resource_uuid.'
+                : `resource_uuid only applies to services (this target is a ${this.target.kind}).`);
+        }
+        const res = await this.api.request(`${this.base()}/storages`, 'POST', body);
+        return ackAfterWrite(this.deps, 'createStorage', res, () => {
+            const schema = body.type === 'persistent' ? s.PersistentStorageSchema : s.FileStorageSchema;
+            return s.parseOrContractError(schema, res.body, 'createStorage');
+        }, () => ({}));
+    }
+    /** Change a storage's name, mount path or preview suffix (`PATCH …/storages`). Takes effect on the next deploy. */
+    async updateStorage(req) {
+        const s = await loadSchemas();
+        const body = s.parseInput(s.StorageUpdateSchema, req, 'storage update');
+        if (body.type === 'file' && body.name !== undefined) {
+            throw new InvalidInputError('Invalid storage update: name: only a volume (type persistent) has a name', { issues: ['name: only a volume (type persistent) has a name'] });
+        }
+        // Setting the same fields again is idempotent.
+        const res = await this.api.request(`${this.base()}/storages`, 'PATCH', body, { idempotent: true });
+        return ackAfterWrite(this.deps, 'updateStorage', res, () => {
+            const schema = body.type === 'persistent' ? s.PersistentStorageSchema : s.FileStorageSchema;
+            return s.parseOrContractError(schema, res.body, 'updateStorage');
+        }, () => ({}));
+    }
+    /**
+     * Delete a storage by uuid. Coolify refuses (422) one managed by a compose / service definition
+     * and one that has a backup schedule. A directory mount inside the resource's directory is
+     * deleted on the server too. Needs the `delete` ability from Coolify 4.7 (`write` before).
+     */
+    async deleteStorage(storageUuid) {
+        const res = await this.api.request(`${this.base()}/storages/${encodeURIComponent(storageUuid)}`, 'DELETE');
+        return ackAfterWrite(this.deps, 'deleteStorage', res, async () => {
+            const s = await loadSchemas();
+            return s.parseOrContractError(s.MessageAckSchema, res.body, 'deleteStorage');
+        }, () => ({ message: rawMessage(res.body) }));
+    }
+    /**
+     * Create or REPLACE the backup schedule of a volume or directory mount
+     * (`PUT …/storages/{uuid}/backups`). Every field left out takes Coolify's default. There is no
+     * endpoint to read a schedule back; the answer is the stored schedule.
+     */
+    async setStorageBackup(storageUuid, schedule) {
+        const s = await loadSchemas();
+        const body = s.parseInput(s.VolumeBackupScheduleSchema, schedule, 'backup schedule');
+        const res = await this.api.request(`${this.base()}/storages/${encodeURIComponent(storageUuid)}/backups`, 'PUT', body, { idempotent: true });
+        return ackAfterWrite(this.deps, 'setStorageBackup', res, () => s.parseOrContractError(s.VolumeBackupScheduleResponseSchema, res.body, 'setStorageBackup'), () => ({}));
+    }
+    /** Delete a storage's backup schedule AND every archive it made, on the server and on S3. */
+    async deleteStorageBackup(storageUuid) {
+        const res = await this.api.request(`${this.base()}/storages/${encodeURIComponent(storageUuid)}/backups`, 'DELETE');
+        return ackAfterWrite(this.deps, 'deleteStorageBackup', res, async () => {
+            const s = await loadSchemas();
+            return s.parseOrContractError(s.MessageAckSchema, res.body, 'deleteStorageBackup');
+        }, () => ({ message: rawMessage(res.body) }));
+    }
+    /** Queue a backup of a storage now (`POST …/backups/run`, needs `write` and `deploy`). Nothing reports its outcome. */
+    async runStorageBackup(storageUuid) {
+        const res = await this.api.request(`${this.base()}/storages/${encodeURIComponent(storageUuid)}/backups/run`, 'POST');
+        return ackAfterWrite(this.deps, 'runStorageBackup', res, async () => {
+            const s = await loadSchemas();
+            return s.parseOrContractError(s.VolumeBackupRunSchema, res.body, 'runStorageBackup');
+        }, () => ({ message: rawMessage(res.body) || 'accepted' }));
     }
     /**
      * Deploy (applications: queue a build; services/databases: start). `force` rebuilds without the

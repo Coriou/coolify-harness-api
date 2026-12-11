@@ -78,12 +78,15 @@ export async function serverGet(args, deps) {
     return EXIT.ok;
 }
 const NOT_IN_API = {
-    'server-patch': 'Checking for / installing OS package updates on a server is not exposed by the Coolify API (checked up to 4.7.5). ' +
+    'server-patch': 'Checking for / installing OS package updates on a server is not exposed by the Coolify API (checked up to 4.7.10). ' +
         'It exists only in the dashboard: Servers → <server> → Security → Patches (/server/<uuid>/security/patches).',
-    'server-reboot': 'Rebooting a server is not exposed by the Coolify API (checked up to 4.7.5). It exists only in the dashboard, on the ' +
+    'server-reboot': 'Rebooting a server is not exposed by the Coolify API (checked up to 4.7.10). It exists only in the dashboard, on the ' +
         'same Security → Patches page (/server/<uuid>/security/patches), offered after package updates.',
-    'instance-upgrade': 'Upgrading Coolify itself is not exposed by the Coolify API (checked up to 4.7.5). Use the dashboard: Settings → Updates ' +
+    'instance-upgrade': 'Upgrading Coolify itself is not exposed by the Coolify API (checked up to 4.7.10). Use the dashboard: Settings → Updates ' +
         '(/settings/updates), or its auto-update schedule. `instance info` shows the running version.',
+    'storage-backup-get': 'Reading a storage backup schedule, or how its runs went, is not exposed by the Coolify API (checked up to 4.7.10): it can only be ' +
+        'set (PUT, which replaces it whole), deleted, or run. Look in the dashboard: <resource> → Persistent Storage → the storage\'s backups. ' +
+        '`storage backup set` prints the full schedule it sends, and Coolify\'s answer is the stored one.',
 };
 /**
  * Commands an operator reasonably expects but the Coolify API does not offer. They fail loudly

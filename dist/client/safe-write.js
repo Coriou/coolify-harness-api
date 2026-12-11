@@ -1,3 +1,4 @@
+const FLAG_NAMES = ['is_literal', 'is_multiline', 'is_shown_once', 'is_buildtime', 'is_runtime'];
 function groupByKey(current) {
     const map = new Map();
     for (const row of current) {
@@ -36,14 +37,35 @@ const sameValue = (stored, desired) => {
 };
 /** A row whose value Coolify never returns: locked (`is_shown_once`), whatever the token can read. */
 export const isLockedRow = (row) => row.value_hidden === true && row.is_shown_once;
+/**
+ * The row's value of a flag, or null when Coolify did not send it. The build-time flag is read
+ * from its canonical field (`is_build_time`, set from either spelling by the parser).
+ */
+export function rowFlag(row, flag) {
+    const have = flag === 'is_buildtime' ? row.is_build_time : row[flag]; // reason: is_runtime is a passthrough field, not in the static type
+    return typeof have === 'boolean' ? have : null;
+}
+/** Flags asked for that the row holds differently (or that the row does not report). */
+function flagDiff(row, wanted) {
+    const out = {};
+    if (!wanted)
+        return out;
+    for (const flag of FLAG_NAMES) {
+        const to = wanted[flag];
+        if (to === undefined)
+            continue;
+        const from = row ? rowFlag(row, flag) : null;
+        // A lock is permanent: asking for `false` on a locked row changes nothing (Coolify keeps it).
+        if (flag === 'is_shown_once' && from === true)
+            continue;
+        if (from !== to)
+            out[flag] = { from, to };
+    }
+    return out;
+}
 /** True when the caller asked for a flag the row is known to hold differently. */
 function flagsDiffer(row, wanted) {
-    if (!wanted)
-        return false;
-    return ['is_literal', 'is_multiline', 'is_shown_once'].some((flag) => {
-        const have = row[flag];
-        return wanted[flag] !== undefined && typeof have === 'boolean' && have !== wanted[flag];
-    });
+    return Object.values(flagDiff(row, wanted)).some((c) => c.from !== null);
 }
 /**
  * Build the bulk item for one key. On an UPDATE, flags the row has SET (`is_literal`,
@@ -99,6 +121,12 @@ export function planEnvWrite(current, desired) {
         }
     }
     const otherScope = [];
+    const flagChanges = [];
+    const noteFlags = (key, row) => {
+        const changes = flagDiff(row, desired.flags?.[key]);
+        if (Object.keys(changes).length > 0)
+            flagChanges.push({ key, changes });
+    };
     for (const [key, value] of Object.entries(desired.values)) {
         const other = otherByKey.get(key);
         if (value !== phpTrim(value) && !phpTrim(value).includes('\n')) {
@@ -111,6 +139,7 @@ export function planEnvWrite(current, desired) {
         const first = rows?.[0];
         if (!rows || !first) {
             creates.push(withFlags(key, value, desired));
+            noteFlags(key, undefined);
             continue;
         }
         if (rows.length > 1) {
@@ -127,6 +156,7 @@ export function planEnvWrite(current, desired) {
                 message: `Key '${key}' is locked (shown once): Coolify never returns its value, so it cannot be compared and is rewritten`,
             });
             updates.push(withFlags(key, value, desired, first));
+            noteFlags(key, first);
             continue;
         }
         if (rows.some((r) => r.value_hidden === true)) {
@@ -135,6 +165,7 @@ export function planEnvWrite(current, desired) {
                 message: `Key '${key}': Coolify withheld the current value (the token lacks read:sensitive), so it is planned as an update without being compared`,
             });
             updates.push(withFlags(key, value, desired, first));
+            noteFlags(key, first);
             continue;
         }
         // Every row already holds the desired value: nothing to write, however many rows there are.
@@ -146,8 +177,9 @@ export function planEnvWrite(current, desired) {
             continue;
         }
         updates.push(withFlags(key, value, desired, first));
+        noteFlags(key, first);
     }
-    return { scope, otherScope, creates, updates, unchanged, duplicateKeyDrift, lockedSkips: [], warnings };
+    return { scope, otherScope, creates, updates, unchanged, duplicateKeyDrift, lockedSkips: [], warnings, flagChanges };
 }
 export const EMPTY_PLAN = {
     creates: [], updates: [], unchanged: [], duplicateKeyDrift: [], lockedSkips: [], warnings: [],
@@ -187,13 +219,16 @@ export async function applyEnvWrite(plan, deps) {
         return { applied: [], confirmed: true, audit };
     }
     const scope = plan.scope ?? 'production';
+    // Which row flags the write sets (names, not values): a permanent lock must leave a trace.
+    const flagNames = [...new Set(items.flatMap((i) => FLAG_NAMES.filter((f) => i[f] !== undefined).map((f) => `${f}=${String(i[f])}`)))];
+    const options = { scope, ...(flagNames.length > 0 ? { flags: flagNames.join(',') } : {}) };
     try {
         await deps.client.upsertEnvs(items);
     }
     catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         const audit = buildAuditRecord({
-            now, actor: deps.actor, target: deps.target, action: 'env.apply', plan, options: { scope },
+            now, actor: deps.actor, target: deps.target, action: 'env.apply', plan, options,
             keysAffected, outcome: 'failure', error: message,
         });
         deps.logger.error('coolify.env.apply.failed', { action: 'env.apply', keysAffected, error: message });
@@ -203,7 +238,7 @@ export async function applyEnvWrite(plan, deps) {
     // The write is done: record it NOW. The confirmation read below can fail, hang or be cut short
     // (a closed pipe, Ctrl-C) and the audit log must not miss a mutation that happened.
     const audit = buildAuditRecord({
-        now, actor: deps.actor, target: deps.target, action: 'env.apply', plan, options: { scope },
+        now, actor: deps.actor, target: deps.target, action: 'env.apply', plan, options,
         keysAffected, outcome: 'success',
     });
     await deps.writeAudit(audit);
@@ -211,15 +246,21 @@ export async function applyEnvWrite(plan, deps) {
     // or roll back something that landed): report it as applied, not confirmed.
     let confirmed = false;
     let confirmError;
+    const valueUnverified = [];
     try {
         const after = await deps.client.listEnvs();
         // Confirm against the written scope only, and require EVERY row of the key in that scope to
-        // hold the value (a surviving duplicate is a real mismatch). A locked row never returns its
-        // value, so it can only be confirmed to exist; any other unreadable value is not a confirmation.
+        // hold the value (a surviving duplicate is a real mismatch) and every flag the item set. A
+        // locked row never returns its value, so for it only the row, its lock and its flags can be
+        // confirmed: such keys are listed in `valueUnverified`. Any other unreadable value is not a
+        // confirmation.
         const inScope = groupByKey(after.filter((e) => scopeOf(e) === scope));
         confirmed = items.every((i) => {
             const rows = inScope.get(i.key) ?? [];
-            return rows.length > 0 && rows.every((r) => (r.value_hidden === true ? isLockedRow(r) : sameValue(r.value, i.value)));
+            const ok = rows.length > 0 && rows.every((r) => (r.value_hidden === true ? isLockedRow(r) : sameValue(r.value, i.value)) && flagsHeld(r, i));
+            if (ok && rows.some(isLockedRow))
+                valueUnverified.push(i.key);
+            return ok;
         });
     }
     catch (err) {
@@ -227,7 +268,22 @@ export async function applyEnvWrite(plan, deps) {
         deps.logger.warn('coolify.env.apply.unconfirmed', { action: 'env.apply', keysAffected, error: confirmError });
     }
     deps.logger.info('coolify.env.apply', { action: 'env.apply', keysAffected, confirmed });
+    const unverified = valueUnverified.length > 0 ? { valueUnverified } : {};
     return confirmError === undefined
-        ? { applied: items, confirmed, audit }
+        ? { applied: items, confirmed, audit, ...unverified }
         : { applied: items, confirmed, audit, confirmError };
+}
+/**
+ * Every flag the item sent is held by the row. A flag the row does not report (an older Coolify, a
+ * service row without build/runtime columns) is not held against it; a lock asked to be lifted is
+ * ignored (locks are permanent).
+ */
+function flagsHeld(row, item) {
+    return FLAG_NAMES.every((flag) => {
+        const want = item[flag];
+        if (want === undefined || (flag === 'is_shown_once' && !want))
+            return true;
+        const have = rowFlag(row, flag);
+        return have === null || have === want;
+    });
 }

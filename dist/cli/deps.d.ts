@@ -3,7 +3,7 @@ import type { CoolifyClient } from '../client/coolify.js';
 import type { CoolifyInstanceClient } from '../client/instance.js';
 import type { ResolvedTarget } from '../config/schema.js';
 import { type AuditRecord } from '../client/safe-write.js';
-export type TargetClient = Pick<CoolifyClient, 'listEnvs' | 'upsertEnvs' | 'deleteEnv' | 'deploy' | 'restart' | 'get' | 'getService' | 'getDatabase' | 'updateServiceCompose' | 'getRuntimeLogs' | 'listDeployments' | 'getDeployment' | 'getLatestDeployment' | 'getLatestBuildLogs' | 'waitForDeployment' | 'cancelDeployment'>;
+export type TargetClient = Pick<CoolifyClient, 'listEnvs' | 'upsertEnvs' | 'deleteEnv' | 'deploy' | 'restart' | 'get' | 'getService' | 'getDatabase' | 'updateServiceCompose' | 'getRuntimeLogs' | 'listDeployments' | 'getDeployment' | 'getLatestDeployment' | 'getLatestBuildLogs' | 'waitForDeployment' | 'cancelDeployment' | 'listStorages' | 'createStorage' | 'updateStorage' | 'deleteStorage' | 'setStorageBackup' | 'deleteStorageBackup' | 'runStorageBackup'>;
 export type InstanceClient = Pick<CoolifyInstanceClient, 'instanceUrl' | 'getVersion' | 'getHealth' | 'listRunningDeployments' | 'getDeployment' | 'cancelDeployment' | 'listServers' | 'getServer' | 'getServerResources' | 'getServerProxy' | 'saveServerProxyConfiguration' | 'restartServerProxy' | 'listDatabases' | 'getDatabase' | 'updateDatabase' | 'listDatabaseBackups' | 'runDatabaseBackup'>;
 /** Everything a command needs from the outside world; injected so tests never touch the network. */
 export interface CmdDeps {
