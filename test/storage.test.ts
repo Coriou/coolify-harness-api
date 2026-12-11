@@ -221,7 +221,7 @@ describe('storage add', () => {
     expect(await storageAdd(a('storage', 'add', '--mount', '/data', '--json'), deps)).toBe(0);
     expect(mutations(c)).toBe(0);
     expect(audits).toHaveLength(0);
-    expect(oneJson()).toMatchObject({ dryRun: true, action: 'create', storage: null, planned: { kind: 'volume', mountPath: '/data', name: 'app-1-data' } });
+    expect(oneJson()).toMatchObject({ dryRun: true, action: 'create', storage: null, requiresForce: false, planned: { kind: 'volume', mountPath: '/data', name: 'app-1-data' } });
     expect(String(oneJson()['note'])).toMatch(/next deploy/);
   });
 
@@ -428,6 +428,15 @@ describe('storage delete', () => {
     }
   });
 
+  it('a service directory under /data/coolify/applications/<uuid> (older compose parser) also needs --force, and may come back', async () => {
+    const c = storageClient([list([], [dirMount('f1', '/up', '/data/coolify/applications/svc-1/up', { resource_uuid: 'sub-app' })])]);
+    expect(await storageDelete(a('storage', 'delete', '--storage', 'f1', '--json'), cmdDeps(c, svcTarget).deps)).toBe(0);
+    expect(oneJson()).toMatchObject({ storage: 'f1', destroysHostData: true, requiresForce: true });
+    expect(JSON.stringify(oneJson()['warnings'])).toMatch(/re-creates it on the next deploy/);
+    await expect(storageDelete(a('storage', 'delete', '--storage', 'f1', '--apply'), cmdDeps(c, svcTarget).deps)).rejects.toThrow(/Add --force/);
+    expect(mutations(c)).toBe(0);
+  });
+
   it('a directory outside the resource directory is left alone: no --force needed', async () => {
     const c = storageClient([list([], [dirMount('f1', '/up', '/srv/up')]), list()]);
     expect(await storageDelete(a('storage', 'delete', '--storage', 'f1', '--apply'), cmdDeps(c).deps)).toBe(0);
@@ -526,8 +535,8 @@ describe('storage backup', () => {
     await expect(storageBackupRun(a('storage', 'backup', 'run', '--mount', '/data', '--apply'), cmdDeps(none).deps)).rejects.toThrow(/storage backup set/);
   });
 
-  it('get: not in the Coolify API (exit 2, says where to look)', async () => {
-    const e = await notInApi(parseArgs(['storage', 'backup', 'get', '--app', 'web'])).catch((x: unknown) => x);
+  it('get: not in the Coolify API (exit 2, says where to look), with or without a storage named', async () => {
+    const e = await notInApi(parseArgs(['storage', 'backup', 'get', '--app', 'web', '--storage', 'v1'])).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(CoolifyFeatureNotSupportedError);
     expect(String((e as Error).message)).toMatch(/4\.7\.10/);
   });

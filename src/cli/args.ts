@@ -236,7 +236,8 @@ function normalize(argv: string[]): { words: string[]; flags: string[] } {
   return { words, flags };
 }
 
-const STORAGE_SELECT: readonly Command[] = ['storage-update', 'storage-delete', 'storage-backup-set', 'storage-backup-delete', 'storage-backup-run'];
+// storage-backup-get takes them too: it is not in the API, and says so whatever else is passed.
+const STORAGE_SELECT: readonly Command[] = ['storage-update', 'storage-delete', 'storage-backup-set', 'storage-backup-delete', 'storage-backup-run', 'storage-backup-get'];
 const BACKUP_SET: readonly Command[] = ['storage-backup-set'];
 /** Each storage flag and the commands that read it. */
 const STORAGE_FLAGS: ReadonlyArray<readonly [string, keyof ParsedArgs, readonly Command[]]> = [

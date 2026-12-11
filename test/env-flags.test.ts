@@ -200,6 +200,9 @@ describe('env apply / env diff with flags (CLI)', () => {
     await envDiff(parseArgs(['env', 'diff', '--app', 'w', '--set', 'K=v', '--lock']), cmd(fresh).deps);
     expect(stdout()).toMatch(/PERMANENT: --lock makes K unreadable for good/);
     out = [];
+    await envApply(parseArgs(['env', 'apply', '--app', 'w', '--set', 'K=v', '--lock', '--json']), cmd(fresh).deps);
+    expect(oneJson()).toMatchObject({ dryRun: true, requiresForce: true, newlyLocked: ['K'] });
+    out = [];
     const done = [locked('K', { is_build_time: false, is_runtime: true })];
     const again = { listEnvs: vi.fn(async () => done), upsertEnvs: vi.fn(async () => []) };
     expect(await envApply(parseArgs(['env', 'apply', '--app', 'w', '--set', 'K=v2', '--runtime-only', '--lock', '--apply']), cmd(again).deps)).toBe(0);

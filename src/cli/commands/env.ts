@@ -206,7 +206,7 @@ export async function runEnvApply(args: ParsedArgs, deps: EnvCmdDeps): Promise<E
   const locking = newlyLocked(plan);
   if (!args.apply) {
     if (!args.json) print(`Dry-run. Re-run with --apply${locking.length > 0 ? ' --force' : ''} to write.`);
-    return { code: EXIT.ok, doc: { ...base, dryRun: true, applied: [], confirmed: null } };
+    return { code: EXIT.ok, doc: { ...base, dryRun: true, applied: [], confirmed: null, ...(locking.length > 0 ? { requiresForce: true, newlyLocked: locking } : {}) } };
   }
   if (locking.length > 0 && !args.force) {
     throw new UsageError(`--lock would lock ${locking.join(', ')} for good: Coolify never returns a locked value and keeps the lock whatever is sent later. Add --force to confirm. Nothing was sent.`);
