@@ -1,7 +1,7 @@
 import {
   CatalogStaleError, DuplicateKeyDriftError, CoolifyAuthError, CoolifyAuthScopeError, LockedVarError,
   CoolifyFeatureNotSupportedError, CoolifyWaitTimeoutError, ConfigError, MissingTokenError,
-  UsageError, InvalidInputError, CoolifyHarnessError, EnvChangesPendingError,
+  UsageError, InvalidInputError, CoolifyHarnessError, EnvChangesPendingError, StorageConflictError,
 } from '../errors/index.js';
 
 /**
@@ -18,7 +18,7 @@ export function errorToExitCode(err: unknown): number {
   if (err instanceof CatalogStaleError) return EXIT.catalogStale;
   if (err instanceof DuplicateKeyDriftError || err instanceof EnvChangesPendingError) return EXIT.drift;
   if (err instanceof CoolifyAuthScopeError || err instanceof CoolifyAuthError || err instanceof MissingTokenError) return EXIT.authScope;
-  if (err instanceof ConfigError || err instanceof UsageError || err instanceof InvalidInputError) return EXIT.usage;
+  if (err instanceof ConfigError || err instanceof UsageError || err instanceof InvalidInputError || err instanceof StorageConflictError) return EXIT.usage;
   if (err instanceof LockedVarError) return EXIT.lockedVar;
   if (err instanceof CoolifyFeatureNotSupportedError) return EXIT.usage;
   if (err instanceof CoolifyWaitTimeoutError) return EXIT.waitTimeout;

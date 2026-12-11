@@ -32,6 +32,14 @@ const COMMANDS = {
   'database set': 'database-set',
   'database backups': 'database-backups',
   'database backup': 'database-backup',
+  'storage list': 'storage-list',
+  'storage add': 'storage-add',
+  'storage update': 'storage-update',
+  'storage delete': 'storage-delete',
+  'storage backup get': 'storage-backup-get',
+  'storage backup set': 'storage-backup-set',
+  'storage backup delete': 'storage-backup-delete',
+  'storage backup run': 'storage-backup-run',
   help: 'help',
 } as const;
 
@@ -95,6 +103,45 @@ export interface ParsedArgs {
    * on the command line.)
    */
   tokenFiles?: string[];
+  // Env row flags for `env diff` / `env apply` / `flag set`, applied to every key of the call.
+  /** `--runtime-only`: available to the running container only (is_runtime, not is_buildtime). */
+  runtimeOnly?: boolean;
+  /** `--build-only`: available to the build only (is_buildtime, not is_runtime). */
+  buildOnly?: boolean;
+  /** `--lock`: is_shown_once — the value can never be read back, by anyone. Permanent. */
+  lock?: boolean;
+  /** `--literal`: is_literal — `$OTHER` in the value is not expanded. */
+  literal?: boolean;
+  /** `--multiline`: is_multiline. */
+  multiline?: boolean;
+  // Storage commands
+  /** `--mount PATH`: the container path of a storage (adds it, or selects it). */
+  mount?: string;
+  /** `--name NAME`: volume name (Coolify prefixes it with the resource uuid). */
+  name?: string;
+  /** `--host-path PATH`: bind this host directory instead of creating a Docker volume. */
+  hostPath?: string;
+  /** `--storage UUID`: select a storage by its uuid. */
+  storage?: string;
+  /** `--new-mount PATH`: `storage update`, the new container path. */
+  newMount?: string;
+  /** `--preview-suffix true|false`: `storage update`, the `-pr-N` suffix for preview deployments. */
+  previewSuffix?: boolean;
+  // Storage backup schedule (`storage backup set`)
+  frequency?: string;
+  /** `--s3 UUID`: also upload to this S3 storage. */
+  s3?: string;
+  keep?: number;
+  keepDays?: number;
+  keepS3?: number;
+  keepDaysS3?: number;
+  /** `--no-local`: keep backups on S3 only (needs --s3). */
+  noLocal?: boolean;
+  stopDuringBackup?: boolean;
+  /** `--disabled`: store the schedule switched off. */
+  disabled?: boolean;
+  /** `--backup-timeout SEC`: 60–36000. */
+  backupTimeout?: number;
 }
 
 /** Flags that consume the next token as their value (everything else is a boolean switch). */
@@ -102,6 +149,8 @@ const VALUE_FLAGS = new Set([
   '--config', '--app', '--from-file', '--set', '--lines', '--deployment', '--take', '--skip',
   '--instance', '--server', '--database', '--backup', '--timeout', '--key', '--out', '--image',
   '--service', '--public', '--public-port', '--token-file', '--env-file',
+  '--mount', '--name', '--host-path', '--storage', '--new-mount', '--preview-suffix',
+  '--frequency', '--s3', '--keep', '--keep-days', '--keep-s3', '--keep-days-s3', '--backup-timeout',
 ]);
 
 /** Switches. Listed so `--tak=5` is an unknown flag, not "a flag that takes no value". */
@@ -109,6 +158,8 @@ const BOOLEAN_FLAGS = new Set([
   '--apply', '--yes', '--redeploy', '--restart', '--json', '--fail-on-drift', '--build', '--runtime',
   '--wait', '--force', '--latest', '--preview', '--timestamps', '--running', '--version', '--dry-run',
   '--fail-on-changes', '--no-logs', '--offline',
+  '--runtime-only', '--build-only', '--lock', '--literal', '--multiline',
+  '--no-local', '--stop-during-backup', '--disabled',
 ]);
 
 /** Flags that say how to run, not what: allowed next to `--version`. */
@@ -124,7 +175,7 @@ const flagName = (tok: string): string => (/^--[a-z][a-z-]{0,30}$/.test(tok) ? t
  * else may be a secret that slipped out of its flag (`--set KEY= value`): error text ends up in
  * logs and transcripts, so it is described, never quoted.
  */
-const VOCABULARY = new Set(Object.keys(COMMANDS).flatMap((c) => [c, c.replace(' ', '-'), c.replace(' ', ':'), ...c.split(' ')]));
+const VOCABULARY = new Set(Object.keys(COMMANDS).flatMap((c) => [c, c.replaceAll(' ', '-'), c.replaceAll(' ', ':'), ...c.split(' ')]));
 const show = (words: string[]): string =>
   words.map((w) => (VOCABULARY.has(w.toLowerCase()) ? w : `<${w.length}-character word>`)).join(' ');
 
@@ -189,9 +240,16 @@ function resolveCommand(words: string[]): { command: Command; positionals: strin
   if (words[0] === 'help') return { command: 'help', positionals: [] };
   let w = words;
   const first = w[0] ?? '';
-  const split = first.replace(/[-:]/, ' ');
+  const split = first.replace(/[-:]/g, ' ');
   // Own properties only: `constructor` and `toString` are not commands.
   if (split !== first && Object.hasOwn(COMMANDS, split)) w = [...split.split(' '), ...w.slice(1)];
+  else if (split !== first && w.length > 1) {
+    // `storage-backup set`, `storage:backup set`
+    const joined = `${split} ${w[1]!}`;
+    if (Object.hasOwn(COMMANDS, joined)) w = [...joined.split(' '), ...w.slice(2)];
+  }
+  const three = own<Command>(COMMANDS, w.slice(0, 3).join(' '));
+  if (three !== undefined && w.length >= 3) return { command: three, positionals: w.slice(3) };
   const two = own<Command>(COMMANDS, w.slice(0, 2).join(' '));
   if (two !== undefined) return { command: two, positionals: w.slice(2) };
   const one = w[0] ?? '';
@@ -327,6 +385,27 @@ export function parseArgs(argv: string[]): ParsedArgs {
       case '--no-logs': out.noLogs = true; break;
       case '--offline': out.offline = true; break;
       case '--token-file': (out.tokenFiles ??= []).push(next()); break;
+      case '--runtime-only': out.runtimeOnly = true; break;
+      case '--build-only': out.buildOnly = true; break;
+      case '--lock': out.lock = true; break;
+      case '--literal': out.literal = true; break;
+      case '--multiline': out.multiline = true; break;
+      case '--mount': out.mount = next(); break;
+      case '--name': out.name = next(); break;
+      case '--host-path': out.hostPath = next(); break;
+      case '--storage': out.storage = next(); break;
+      case '--new-mount': out.newMount = next(); break;
+      case '--preview-suffix': out.previewSuffix = parseBool(tok, next()); break;
+      case '--frequency': out.frequency = next(); break;
+      case '--s3': out.s3 = next(); break;
+      case '--keep': out.keep = parseNumber(tok, next(), 0, 10000); break;
+      case '--keep-days': out.keepDays = parseNumber(tok, next(), 0); break;
+      case '--keep-s3': out.keepS3 = parseNumber(tok, next(), 0, 10000); break;
+      case '--keep-days-s3': out.keepDaysS3 = parseNumber(tok, next(), 0); break;
+      case '--backup-timeout': out.backupTimeout = parseNumber(tok, next(), 60, 36000); break;
+      case '--no-local': out.noLocal = true; break;
+      case '--stop-during-backup': out.stopDuringBackup = true; break;
+      case '--disabled': out.disabled = true; break;
       // Node claims `--env-file` for itself wherever it appears (it even exits 9 when the file is
       // missing, before this program starts), so the harness cannot offer a flag of that name.
       case '--env-file': throw usage('Unknown flag: --env-file (Node reserves that name). Use --token-file <file>.');
@@ -335,5 +414,12 @@ export function parseArgs(argv: string[]): ParsedArgs {
     }
   }
   if (out.apply && out.dryRun) throw usage('--apply and --dry-run contradict each other; pass one');
+  if (out.runtimeOnly && out.buildOnly) throw usage('--runtime-only and --build-only contradict each other; pass one (neither = available to both)');
+  // A row flag on a command that does not write rows would be silently dropped: a `--lock` the
+  // caller believes was applied.
+  const envFlags = (['--runtime-only', '--build-only', '--lock', '--literal', '--multiline'] as const).filter((f) => flags.includes(f));
+  if (envFlags.length > 0 && !['env-diff', 'env-apply', 'flag-set', 'help'].includes(command)) {
+    throw usage(`${envFlags.join(', ')} only appl${envFlags.length > 1 ? 'y' : 'ies'} to env diff, env apply and flag set`);
+  }
   return out;
 }

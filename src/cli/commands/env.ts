@@ -1,7 +1,7 @@
 import { readFile as nodeReadFile } from 'node:fs/promises';
 import type { ParsedArgs } from '../args.js';
 import type { EnvVar } from '../../client/schemas.js';
-import { planEnvWrite, applyEnvWrite, isLockedRow, type EnvWritePlan } from '../../client/safe-write.js';
+import { planEnvWrite, applyEnvWrite, isLockedRow, type EnvFlags, type EnvWritePlan } from '../../client/safe-write.js';
 import { createLogger } from '../../logging/index.js';
 import {
   CoolifyAuthScopeError, CoolifyFeatureNotSupportedError, DuplicateKeyDriftError, EnvChangesPendingError, LockedVarError,
@@ -88,6 +88,31 @@ function requireValidKeys(args: ParsedArgs, fileValues: Record<string, string>):
   );
 }
 
+/**
+ * The row flags asked for on the command line, applied to every key of the call. None = the
+ * behaviour of 0.5: a new row gets Coolify's defaults (build-time and runtime, not literal, not
+ * multiline, not locked) and an updated row keeps its flags.
+ */
+export function requestedFlags(args: ParsedArgs, target: Pick<ResolvedTarget, 'kind'>): Partial<EnvFlags> | undefined {
+  if ((args.runtimeOnly || args.buildOnly) && target.kind !== 'application') {
+    throw new CoolifyFeatureNotSupportedError(
+      `--${args.runtimeOnly ? 'runtime-only' : 'build-only'} only applies to applications: a ${target.kind} has no build step, and Coolify drops the build-time / runtime flags it is sent. Drop the flag.`,
+    );
+  }
+  const flags: Partial<EnvFlags> = {
+    ...(args.runtimeOnly ? { is_runtime: true, is_buildtime: false } : {}),
+    ...(args.buildOnly ? { is_runtime: false, is_buildtime: true } : {}),
+    ...(args.lock ? { is_shown_once: true } : {}),
+    ...(args.literal ? { is_literal: true } : {}),
+    ...(args.multiline ? { is_multiline: true } : {}),
+  };
+  return Object.keys(flags).length > 0 ? flags : undefined;
+}
+
+const FLAG_LABEL: Record<string, string> = {
+  is_runtime: 'runtime', is_buildtime: 'build-time', is_shown_once: 'locked', is_literal: 'literal', is_multiline: 'multiline',
+};
+
 type EnvPlanDoc = EnvWritePlan;
 
 function printPlanText(plan: EnvPlanDoc): void {
@@ -95,6 +120,10 @@ function printPlanText(plan: EnvPlanDoc): void {
   print(`creates: ${plan.creates.map((c) => c.key).join(', ') || '(none)'}`);
   print(`updates: ${plan.updates.map((u) => u.key).join(', ') || '(none)'}`);
   print(`unchanged: ${plan.unchanged.length}`);
+  for (const f of plan.flagChanges ?? []) {
+    const parts = Object.entries(f.changes).map(([flag, c]) => `${FLAG_LABEL[flag] ?? flag} ${c.from === null ? '' : `${c.from ? 'on' : 'off'}→`}${c.to ? 'on' : 'off'}`);
+    print(`flags: ${f.key}: ${parts.join(', ')}`);
+  }
   if (plan.duplicateKeyDrift.length > 0) {
     print(`DUPLICATE-KEY DRIFT: ${plan.duplicateKeyDrift.map((d) => d.key).join(', ')}`);
   }
@@ -115,11 +144,13 @@ async function buildPlan(args: ParsedArgs, deps: EnvCmdDeps): Promise<{
   const target = deps.resolveTargetFor(args);
   const scope = scopeFor(args, target);
   // Read the desired values first: a bad --from-file is a usage error, not worth a request.
+  const wanted = requestedFlags(args, target);
   const merged = await resolveValues(args, deps);
   const client = deps.clientFactory(target);
   const current = await withScope('read:sensitive', () => client.listEnvs());
   requireValues(current);
-  return { target, client, plan: planEnvWrite(current, { values: merged, scope }) };
+  const flags = wanted ? Object.fromEntries(Object.keys(merged).map((k) => [k, wanted])) : undefined;
+  return { target, client, plan: planEnvWrite(current, { values: merged, scope, ...(flags ? { flags } : {}) }) };
 }
 
 function failOnDrift(args: ParsedArgs, plan: EnvWritePlan): void {
@@ -187,6 +218,9 @@ export async function runEnvApply(args: ParsedArgs, deps: EnvCmdDeps): Promise<E
   }
   if (!args.json) {
     if (result.confirmError !== undefined) warn(`WARNING: the write succeeded but could not be re-read: ${result.confirmError}`);
+    if (result.valueUnverified && result.valueUnverified.length > 0 && result.confirmed) {
+      print(`locked (value not readable, confirmed by row, lock and flags only): ${result.valueUnverified.join(', ')}`);
+    }
     print(result.applied.length === 0
       ? 'Nothing to write: every key already holds its value.'
       : result.confirmError !== undefined
@@ -201,6 +235,8 @@ export async function runEnvApply(args: ParsedArgs, deps: EnvCmdDeps): Promise<E
       applied: result.applied.map((i) => i.key),
       // null = could not be checked (the re-read failed), as for compose / proxy / database set.
       confirmed: result.confirmError !== undefined ? null : result.confirmed,
+      // Keys whose confirmation could not compare the value (locked rows): row, lock and flags only.
+      ...(result.valueUnverified ? { valueUnverified: result.valueUnverified } : {}),
       ...(result.confirmError !== undefined ? { confirmError: result.confirmError } : {}),
     },
   };

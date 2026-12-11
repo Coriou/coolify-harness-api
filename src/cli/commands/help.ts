@@ -18,10 +18,14 @@ Start here
 
 Env (per target; production rows unless --preview, applications only)
   env list        --app T                         keys, scope, flags, value length (never values)
-  env diff        --app T [--from-file F] [--set K=V]... [--preview] [--fail-on-changes] [--fail-on-drift]
-  env apply *     --app T [--from-file F] [--set K=V]... [--preview] [--fail-on-drift]
+  env diff        --app T [--from-file F] [--set K=V]... [--preview] [ROW FLAGS] [--fail-on-changes] [--fail-on-drift]
+  env apply *     --app T [--from-file F] [--set K=V]... [--preview] [ROW FLAGS] [--fail-on-drift]
   env delete *    --app T --key K [--key K2]... [--preview] [--force]
   flag set *      --app T --set K=V [--redeploy [--wait]]         (env apply; --redeploy deploys, only with --apply)
+  ROW FLAGS, for every key of the call (none = new rows get Coolify's defaults, updated rows keep theirs):
+    --runtime-only | --build-only   (applications)   --lock (shown once: never readable again, permanent)
+    --literal   --multiline
+  A locked value cannot be read back: apply confirms its row, lock and flags (JSON: valueUnverified).
 
 Deploy / runtime (per target)
   deploy          --app T [--force] [--wait [--timeout SEC] [--no-logs]] [--dry-run]
@@ -41,6 +45,21 @@ Service compose
   compose get     --app T [--out FILE]                           (needs read:sensitive; FILE is unredacted, mode 0600)
   compose set *   --app T (--image SERVICE=REF... | --from-file F) [--restart]
 
+Persistent storage (per target; changes take effect on the next deploy)
+  storage list      --app T                                       volumes and mounts (never file contents)
+  storage add *     --app T --mount PATH [--name N | --host-path DIR] [--service SUB]
+                                                                 (volume by default, named after PATH; idempotent:
+                                                                 the same storage is a no-op, another one at PATH
+                                                                 is exit 2)
+  storage update *  --app T (--storage UUID | --mount PATH) [--new-mount PATH] [--name N --force]
+                    [--preview-suffix true|false]
+  storage delete *  --app T (--storage UUID | --mount PATH)
+  storage backup set *    ... --frequency CRON|daily|… [--s3 UUID [--keep-s3 N] [--keep-days-s3 N] [--no-local]]
+                          [--keep N] [--keep-days N] [--stop-during-backup] [--disabled] [--backup-timeout SEC]
+                          (REPLACES the schedule: omitted settings take Coolify's defaults)
+  storage backup delete * ... --force                            (also deletes every archive, local and S3)
+  storage backup run *    ...                                    (queues a backup; no API reports its result)
+
 Instance, servers, proxy
   instance info   (--instance I | --app T)           Coolify version + health; alias: version
   servers         --instance I
@@ -57,7 +76,7 @@ Standalone databases (--app <database target> or --instance I --database UUID)
   database backup * ... [--backup UUID]
 
 Not in the Coolify API (exit 2 with where to do it instead)
-  server patch, server reboot, instance upgrade
+  server patch, server reboot, instance upgrade, storage backup get
 
 Local (no token, no network)
   catalog gen | catalog check        env catalog from your Zod schemas (zod 3 or 4)
