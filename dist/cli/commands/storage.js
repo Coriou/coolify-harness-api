@@ -17,6 +17,15 @@ export function resourceDir(target) {
     return `/data/coolify/${{ application: 'applications', service: 'services', database: 'databases' }[target.kind]}/${target.uuid}`;
 }
 /**
+ * Every directory Coolify counts as the resource's own (`contentBaseDirectories`): a service
+ * parsed by Coolify's older compose parser (version 3) keeps its files under
+ * `/data/coolify/applications/<uuid>` too. The harness cannot read that version, so for a service
+ * both count.
+ */
+function resourceDirs(target) {
+    return target.kind === 'service' ? [resourceDir(target), `/data/coolify/applications/${target.uuid}`] : [resourceDir(target)];
+}
+/**
  * True only when a host path is certainly outside the resource's directory. Coolify normalises the
  * path before it decides (and deletes what is inside on `storage delete`), so this does the same:
  * `//` and `.` segments are collapsed, a relative path is inside, and a path with `..` (which
@@ -29,8 +38,7 @@ function outsideResourceDir(target, hostPath) {
     if (segments.includes('..'))
         return false;
     const path = `/${segments.join('/')}`;
-    const dir = resourceDir(target);
-    return path !== dir && !path.startsWith(`${dir}/`);
+    return resourceDirs(target).every((dir) => path !== dir && !path.startsWith(`${dir}/`));
 }
 function context(args, deps) {
     const target = deps.resolveTargetFor(args);
@@ -173,9 +181,9 @@ export async function storageAdd(args, deps) {
     const rows = await readRows(ctx.client);
     const at = rowsAtMount(rows, mountPath, sub);
     // Coolify stores a relative host path resolved inside the resource's directory: compare that.
-    const resolvedHost = hostPath === undefined ? undefined : hostPath.startsWith('/') ? hostPath : `${resourceDir(ctx.target)}/${hostPath}`;
-    const sameHost = (r) => r.hostPath !== null && resolvedHost !== undefined
-        && r.hostPath.replace(/\/+/g, '/').replace(/(.)\/$/, '$1') === resolvedHost;
+    const resolvedHosts = hostPath === undefined ? [] : hostPath.startsWith('/') ? [hostPath] : resourceDirs(ctx.target).map((d) => `${d}/${hostPath}`);
+    const sameHost = (r) => r.hostPath !== null
+        && resolvedHosts.includes(r.hostPath.replace(/\/+/g, '/').replace(/(.)\/$/, '$1'));
     const same = at.find((r) => (bind
         ? r.kind === 'bind' && sameHost(r)
         // No --name: any volume already mounted there is the one asked for.
@@ -210,7 +218,7 @@ export async function storageAdd(args, deps) {
     if (managed) {
         warnings.push(`Coolify treats every volume of this ${ctx.target.kind === 'service' ? 'service' : 'docker-compose application'} as declared by its compose file: once added, it can be neither renamed nor deleted through the API, and only what the compose file declares is sure to be mounted (${managed})`);
     }
-    const report = { dryRun: !args.apply, action: 'create', storage: null, planned: wanted, ...(warnings.length > 0 ? { warnings } : {}), note: REDEPLOY_NOTE };
+    const report = { dryRun: !args.apply, action: 'create', storage: null, planned: wanted, requiresForce: managed !== undefined, ...(warnings.length > 0 ? { warnings } : {}), note: REDEPLOY_NOTE };
     if (!args.json) {
         print(`add ${wanted.kind} ${mountPath}${volumeName ? `  (Docker volume ${volumeName})` : ''}${hostPath ? `  (host ${hostPath})` : ''}${sub ? `  on ${sub}` : ''}`);
         for (const w of warnings)
@@ -293,7 +301,7 @@ export async function storageUpdate(args, deps) {
     if (rename) {
         notes.push(`renaming a volume does not move its data: after the next deploy the container mounts a new, empty Docker volume ${String(rename.to)}; ${String(rename.from)} stays on the server with the old data`);
     }
-    const report = { dryRun: !args.apply, storage: row.uuid, kind: row.kind, changes: effective, ...(notes.length > 0 ? { notes } : {}), note: REDEPLOY_NOTE };
+    const report = { dryRun: !args.apply, storage: row.uuid, kind: row.kind, changes: effective, requiresForce: rename !== undefined, ...(notes.length > 0 ? { notes } : {}), note: REDEPLOY_NOTE };
     if (!args.json) {
         for (const c of effective)
             print(`${c.field}: ${String(c.from)} -> ${String(c.to)}`);
@@ -345,9 +353,9 @@ export async function storageDelete(args, deps) {
     const ctx = context(args, deps);
     const rows = await readRows(ctx.client);
     const row = await selectRow(args, ctx, rows, 'storage delete');
-    const managed = row.apiType === 'persistent' ? await composeManaged(ctx) : undefined;
-    if (managed)
-        throw new CoolifyFeatureNotSupportedError(`storage delete: Coolify refuses to delete this volume: ${managed}.`);
+    const fromCompose = await composeManaged(ctx);
+    if (fromCompose && row.apiType === 'persistent')
+        throw new CoolifyFeatureNotSupportedError(`storage delete: Coolify refuses to delete this volume: ${fromCompose}.`);
     // Coolify deletes a directory or file mount's path on the server when it is inside the
     // resource's directory (never a host file, never a path outside it).
     const destroys = row.apiType === 'file' && row.kind !== 'host-file' && (row.hostPath === null || !outsideResourceDir(ctx.target, row.hostPath));
@@ -356,10 +364,20 @@ export async function storageDelete(args, deps) {
         : destroys
             ? `Coolify DELETES ${row.hostPath ?? 'the mounted path'} on the server, with its content`
             : 'Coolify removes the mount and leaves the host path alone';
-    const report = { dryRun: !args.apply, storage: row.uuid, delete: row, effect, destroysHostData: destroys, note: REDEPLOY_NOTE };
+    // A mount the compose file declares is re-created by the next compose parse (empty, if its
+    // directory was just deleted): the compose file is where it is removed for good.
+    const recreated = fromCompose !== undefined
+        ? 'if the compose file declares this mount, Coolify re-creates it on the next deploy (empty, if its directory was deleted): remove it from the compose file to remove it for good'
+        : undefined;
+    const report = {
+        dryRun: !args.apply, storage: row.uuid, delete: row, effect, destroysHostData: destroys, requiresForce: destroys,
+        ...(recreated ? { warnings: [recreated] } : {}), note: REDEPLOY_NOTE,
+    };
     if (!args.json) {
         print(`delete: ${line(row)}`);
         print(`NOTE: ${effect}.`);
+        if (recreated)
+            print(`warning: ${recreated}`);
     }
     if (!args.apply) {
         if (args.json)

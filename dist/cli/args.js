@@ -139,7 +139,8 @@ function normalize(argv) {
     }
     return { words, flags };
 }
-const STORAGE_SELECT = ['storage-update', 'storage-delete', 'storage-backup-set', 'storage-backup-delete', 'storage-backup-run'];
+// storage-backup-get takes them too: it is not in the API, and says so whatever else is passed.
+const STORAGE_SELECT = ['storage-update', 'storage-delete', 'storage-backup-set', 'storage-backup-delete', 'storage-backup-run', 'storage-backup-get'];
 const BACKUP_SET = ['storage-backup-set'];
 /** Each storage flag and the commands that read it. */
 const STORAGE_FLAGS = [
